@@ -89,14 +89,14 @@ In a game, the button at the top of the screen opens the menu.
 
 This is an early version (0.4), so expect some rough edges.
 
-**Tested** on a Retroid Pocket 6 (Snapdragon 8 Gen 2), installing from extracted files to an SD card. All three games start and play.
+**Tested** on a Retroid Pocket 6 (Snapdragon 8 Gen 2, Android 13), installing from extracted files to an SD card. All three games start and play.
 
 **Not tested yet:**
 
 - Any other phone or handheld, including ones without a Snapdragon chip.
 - A complete install from real NSP or XCI files. The reader has only been tried with made-up test files.
 - Installing to internal storage, and playing extracted files from where they are.
-- Android versions 12 to 15, and long play sessions.
+- Android versions other than 13, and long play sessions.
 - The wide aspect ratios in BioShock and BioShock 2.
 - Any of the games from start to finish.
 
