@@ -1,0 +1,40 @@
+# BioShock Infinite: The Complete Edition (Switch, update 1.0.3 = v131072), Unreal Engine 3, SDK 21.4.4, NVN.
+# Memory from the survey; the same values as seedds/nxnative's profile of 1.0.2 (MIT), which is another build (SDK 9.3.1).
+
+# ---- Identity ----
+title_id	0100D560102C8000
+program_id	0100D560102C8000
+
+# ---- App ----
+name	BioShock Infinite: The Complete Edition
+ipa	BioShockInfinite.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v131072	1.0.3	main=d970fe74db19f121df5f7e47cce8d31a	sdk=148394139d9d26ca8afd5c9ba5d30601
+package	v131072
+shader_versions	v131072
+
+# ---- Files ----
+# every module main imports from
+modules	main sdk
+romfs_marker	XGame/Content/Audio/Packed/NX/Packs/CombinedStreaming_SFX.pck
+zip_store	.bik:.json:.pck:.tfc:.upk:.xml:.xxx:.metallib
+
+# ---- Memory ----
+# main sets a heap of at most the pool − 64 MB: a 3328 MB heap region
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares 0 MB of system resource: IsVirtualAddressMemoryEnabled is false, as on Horizon (Big Brain Academy: Brain vs. Brain sets a heap only then)
+sys_resource	0x0
+
+# ---- Shader split ----
+shader_groups	/DLC/=dlc /XGame/=xgame
+shader_note	BioShock Infinite: The Complete Edition shaders
+
+# ---- After the rewrite ----
+# the rewritten modules are larger than the default 64 MB of used memory (Age of Calamity: 66.6 MB → 72 MB)
+mem_used	0x4a00000
+present_interval	display

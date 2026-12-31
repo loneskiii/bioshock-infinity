@@ -1,0 +1,5 @@
+The letters of the BioShock and BioShock 2 sections, cut to the letters the app needs and carrying no font name:
+Kaisei Decol: Copyright 2020 The Kaisei Project Authors (https://github.com/Font-Kai/Kaisei)
+Josefin Sans: Copyright 2010 The Josefin Sans Project Authors (https://github.com/ThomasJockin/JosefinSansFont-master), with Reserved Font Name "Josefin Sans"
+This Font Software is licensed under the SIL Open Font License, Version 1.1, below.
+

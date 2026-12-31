@@ -1,0 +1,24 @@
+# Written by porter for an experimental port, then by hand: BioShock 2 Remastered on Android
+status	experimental
+package	org.nx2a.t01002620102c6000
+orientation	landscape
+env	DM_FPS_CHOICE=1
+env	DM_FPS_PIN=60
+# Less heat: the game stays off the fastest processor core; busy threads off the slow ones
+env	DM_NO_PRIME=1
+env	DM_BUSY_FAST=2
+env	DM_VK_MT_REPLAY=1
+env	DM_VK_CARRY_CLEAR=1
+env	DM_VK_FRAMEGEN=0
+env	DM_VK_FRAMEGEN_ENGINE=0
+env	DM_MENU_STYLE=rapture2
+env	DM_GFX_SET=vengeance
+env	DM_UE3_GFX=255
+env	DM_UE3_RES=100
+env	DM_SUN_SHADOWS=1
+env	DM_UE3_FOV=100
+env	DM_UE3_ASPECT=auto
+env	DM_PAD_SCHEME=swap
+env	DM_VK_LAZY_RT=1
+env	DM_VK_LOD_PX=1.5
+env	DM_UE3_DYNRES=1

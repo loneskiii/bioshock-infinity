@@ -1,0 +1,17 @@
+# what a build needs or makes, and what must never be here: games, keys, saves, converted code and shaders
+/work/
+/build/
+/local.sh
+*.apk
+*.keystore
+*.keystore.pass
+*.keys
+*.nsp
+*.xci
+*.nsz
+*.dmsv
+*.dll
+ExeFS/
+RomFS/
+__pycache__/
+.DS_Store

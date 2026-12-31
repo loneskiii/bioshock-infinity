@@ -1,0 +1,1706 @@
+diff --git a/nxnative/dm/android/front_android.c b/nxnative/dm/android/front_android.c
+index d28bfdb..52815cd 100644
+--- a/nxnative/dm/android/front_android.c
++++ b/nxnative/dm/android/front_android.c
+@@ -221,7 +221,7 @@ static void settings_load(void) {
+         else if (sscanf(line, "dynamic_res=%d", &v) == 1) { if (ov_dynres_available()) setenv("DM_UE3_DYNRES", v ? "1" : "0", 1); }   // the Dynamic resolution row
+         else if (sscanf(line, "sun_shadows=%d", &v) == 1) { if (ov_sun_available()) setenv("DM_SUN_SHADOWS", v ? "1" : "0", 1); }   // the Sun shadows row
+         else if (sscanf(line, "graphics=%d", &v) == 1) { if (ov_gfx_available()) { char b[12]; snprintf(b, sizeof b, "%d", v & OV_GX_ALL); setenv("DM_UE3_GFX", b, 1); } }   // the Graphics tab's switches
+-        else if (sscanf(line, "framegen=%d", &v) == 1) { if (ov_fg_available()) { char b[12]; snprintf(b, sizeof b, "%d", v >= 2 && v <= 4 ? v : 0); setenv("DM_VK_FRAMEGEN", b, 1); } }
++        else if (sscanf(line, "framegen=%d", &v) == 1) { if (ov_fg_available()) { char b[12]; snprintf(b, sizeof b, "%d", v >= 2 && v <= 5 ? v : 0); setenv("DM_VK_FRAMEGEN", b, 1); } }
+         else if (sscanf(line, "fg_engine=%d", &v) == 1) { if (getenv("DM_VK_FRAMEGEN_ENGINE")) setenv("DM_VK_FRAMEGEN_ENGINE", v == 1 ? "1" : "0", 1); }
+         else if (sscanf(line, "lod=%d", &v) == 1) { if (ov_lod_available()) setenv("DM_VK_LOD_PX", v ? OV_LOD_PX : "0", 1); }
+         else if (sscanf(line, "fg_free=%d", &v) == 1) { if (ov_fg_available()) setenv("DM_VK_FRAMEGEN_FREE", v ? "1" : "0", 1); }
+diff --git a/nxnative/dm/android/gfx_vk.h b/nxnative/dm/android/gfx_vk.h
+index a70f132..0d59fdd 100644
+--- a/nxnative/dm/android/gfx_vk.h
++++ b/nxnative/dm/android/gfx_vk.h
+@@ -126,6 +126,7 @@ struct vkimg {
+     uint64_t pkg_stamp; const void *pkg_span; uint64_t pkg_seen;
+     uint64_t pkg_hash;              // hash of the guest bytes it was last uploaded from: pages written around it with its own bytes unchanged keep what the GPU wrote (gfx_vk_tex.c vk_tex)
+     const uint8_t *pkg_mem; size_t pkg_len; uint64_t pkg_used; int pkg_released; int late; uint64_t gone; int mv_mark;   // its storage, the present it was last drawn at, protection given up (vk_tex_sweep)
++    uint64_t *pkg_lh, pkg_lhv; uint32_t pkg_nlh;   // the same per level and layer (level * layers + layer), for textures of up to 64 of them: the CPU and the GPU may each fill some of the levels. Taken at the upload, or when the GPU copied into one (lhv: which are known)
+     int pkg_nohash;                 // pkg_hash is not the storage's last upload: only some levels and layers were uploaded since (pkg_upload_)
+     uint64_t pkg_vgen; int pkg_sparse;   // a texture of a sparse virtual pool (read through its page table, nvn_sparse_copy): the mapping generation at its upload
+     uint64_t used;                  // the present it was last looked up at (vk_tex: evict_overlaps)
+diff --git a/nxnative/dm/android/gfx_vk_exec_copies.inc b/nxnative/dm/android/gfx_vk_exec_copies.inc
+index 52ad34d..f8a5f41 100644
+--- a/nxnative/dm/android/gfx_vk_exec_copies.inc
++++ b/nxnative/dm/android/gfx_vk_exec_copies.inc
+@@ -23,6 +23,7 @@ static int copy_buffer_span(const VkBufferImageCopy *r, const vkfmt_t *f, uint32
+     return copy_span_bytes(tight, pitch, pitch * image_rows, rows, slices, span);
+ }
+ void vk_bc_log(const vkimg_t *im, const char *what, uint64_t src);   // gfx_vk_tex.c
++void vk_tex_level_copied(vkimg_t *im, const tex_t *t, uint32_t lv, uint32_t ly0, uint32_t nly);
+ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
+     vk_end_pass_land();
+     vkimg_t *im = vk_tex(c->tex); const vkfmt_t *f = vk_fmt(c->tex->d.format);
+@@ -92,7 +93,7 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
+         free(raw); b = sb; r.bufferOffset = so; r.bufferRowLength = 0; r.bufferImageHeight = 0;
+     } else r.bufferOffset = o;
+     if (g_watch_off >= 0) { char w[96]; snprintf(w, sizeof w, "buffer copy %s (buffer %#llx, %dx%d)", to_texture ? "destination" : "source", (unsigned long long)c->src, c->r.width, c->r.height); vk_watch(im, w); }
+-    if (to_texture) { vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r); im->gpu_w = 1; vk_bc_log(im, "buffer copied in", c->src);
++    if (to_texture) { vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r); im->gpu_w = 1; vk_tex_level_copied(im, c->tex, r.imageSubresource.mipLevel, r.imageSubresource.baseArrayLayer, r.imageSubresource.layerCount); vk_bc_log(im, "buffer copied in", c->src);
+         int ue3_btn_wants(const vkimg_t *im, const vkfmt_t *f); void ue3_btn_copied(vkimg_t *im, const uint8_t *top, uint64_t epoch);   // gfx_vk_ue3_buttons.c
+         if (ue3_btn_wants(im, f)) { uint8_t top[4096]; int whole = !r.imageSubresource.mipLevel && w == im->w && h == im->h && !r.imageOffset.x && !r.imageOffset.y; uint32_t tight = w * 4, pitch = S.row_stride > 0 ? (uint32_t)S.row_stride : tight;
+             for (uint32_t y = 0; whole && y < h / 4; y++) vk_ubd_read(c->src + (uint64_t)y * pitch, tight, top + y * tight);
+@@ -499,7 +500,7 @@ static void copy_t2t(const p_copy_t2t *c) {
+         vkCmdBlitImage(cb, si, VK_IMAGE_LAYOUT_GENERAL, di, VK_IMAGE_LAYOUT_GENERAL, 1, &r, (c->flags & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+         if (di != d->img) { vk_img_barrier_all(cb); vkCmdCopyImage(cb, di, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &back); }
+     }
+-    t2t_lin_back(cb, d, k.dst, df, &k);
++    t2t_lin_back(cb, d, k.dst, df, &k); vk_tex_level_copied(d, k.dst, ds.mipLevel, ds.baseArrayLayer, ds.layerCount);
+     vk_img_barrier_all(cb);
+ }
+ static void clear_tex(const p_clear_tex *c) {
+diff --git a/nxnative/dm/android/gfx_vk_framegen.inc b/nxnative/dm/android/gfx_vk_framegen.inc
+index 2ec882a..dd172cf 100644
+--- a/nxnative/dm/android/gfx_vk_framegen.inc
++++ b/nxnative/dm/android/gfx_vk_framegen.inc
+@@ -2,6 +2,7 @@
+ // DM_VK_FRAMEGEN=2, 3 or 4 (live): that many frames go on the screen for each of the game's, the added ones made from the last two by movement search and blending (shaders/fg_*.comp). The game's
+ // newest frame waits until the added ones have been shown, so the picture is up to one game frame later. The game itself is held at the display's rate divided by the multiple (dm_pacing_pin):
+ // 60, 40 or 30 fps on a 120 Hz display. DM_VK_FRAMEGEN_MODE=0 fast, 1 balanced, 2 quality: the size of the pictures searched and of the blocks. DM_VK_FRAMEGEN_GUARD=0: no protection of still lettering
++// DM_VK_FRAMEGEN=5 (the menu's Auto): the game runs up to 120 fps (or its lower limit) and every frame of it is shown; an added one only takes a vsync that no frame of the game would fill (fill_plan)
+ #include "fg_luma_comp.spv.h"
+ #include "fg_flow_comp.spv.h"
+ #include "fg_med_comp.spv.h"
+@@ -16,9 +17,10 @@ static struct {
+     VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkDescriptorPool pool; VkDescriptorSet set[FG_SETS]; VkSampler samp; VkPipeline luma, flow, med, warp, mask, tile, hud;
+     VkBuffer sb; VkDeviceMemory sbm; VkQueryPool qp; VkCommandBuffer cb[FG_SLOTS]; VkFence fence[FG_SLOTS]; int timed[FG_SLOTS]; uint32_t k;
+     uint32_t w, h, lw[FG_LV], lh[FG_LV]; int div, levels, dead, made; VkFormat fmt; vkimg_t hist[2], out[3]; fg_img hv[2], ov[3], luma_i[2], flow_i[2], tmp, still;   // tmp: a mip a level, the coarser levels' vectors; flow_i: the finished ones
+-    int n, cur, gen, ls; uint64_t last_ns; double ms;   // frames in hist since the start; the one filled last; when
++    int n, cur, gen, ls, warm, slot[3], lumaok[2], flowok[2]; uint64_t last_ns; double ms;   // frames in hist since the start; the one filled last; when
+ } g_fgen;
+-int dm_framegen_mult(void) { const char *e = getenv("DM_VK_FRAMEGEN"); int v = e ? atoi(e) : 0; return v >= 2 && v <= 4 ? v : 1; }   // dm_pacing.c too
++int dm_framegen_mult(void) { const char *e = getenv("DM_VK_FRAMEGEN"); int v = e ? atoi(e) : 0; return v >= 2 && v <= 4 ? v : v == 5 ? 2 : 1; }   // dm_pacing.c too
++int dm_framegen_fill(void) { const char *e = getenv("DM_VK_FRAMEGEN"); return e && atoi(e) == 5; }
+ static _Atomic uint64_t g_fgen_shown;   // frames put on the screen, the game's and the added ones (the counter)
+ static uint64_t dm_fgen_shown(void) { return atomic_load(&g_fgen_shown); }
+ static void fgi_drop(fg_img *i) {
+@@ -123,7 +125,7 @@ static void fgen_run(VkCommandBuffer cb, VkPipeline p, int set, uint32_t w, uint
+ static struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; int wait, on; } g_fgd;
+ static void fgen_dump_copy(VkCommandBuffer cb, int made) {
+     const char *e = getenv("DM_VK_FRAMEGEN_DUMP"); if (e && atoi(e) > 0 && !g_fgd.wait) { g_fgd.wait = atoi(e); setenv("DM_VK_FRAMEGEN_DUMP", "0", 1); }
+-    if (!g_fgd.wait || --g_fgd.wait) return;
++    if (!made || !g_fgd.wait || --g_fgd.wait) return;
+     VkDeviceSize one = (VkDeviceSize)g_fgen.w * g_fgen.h * 4;
+     if (!g_fgd.b) {
+         VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, 5 * one, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE}; VkMemoryRequirements rq; if (vkCreateBuffer(V.dev, &bi, NULL, &g_fgd.b)) return;
+@@ -133,7 +135,7 @@ static void fgen_dump_copy(VkCommandBuffer cb, int made) {
+     if (!g_fgd.p) return;
+     vk_img_barrier_all(cb); g_fgd.on = 1 + made;
+     for (int i = 0; i < 5; i++) { if (i && i <= 3 && i > made) continue;
+-        VkBufferImageCopy c = {(VkDeviceSize)i * one, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {g_fgen.w, g_fgen.h, 1}}; vkCmdCopyImageToBuffer(cb, i == 0 ? g_fgen.hv[g_fgen.cur ^ 1].img : i == 4 ? g_fgen.hv[g_fgen.cur].img : g_fgen.ov[i - 1].img, VK_IMAGE_LAYOUT_GENERAL, g_fgd.b, 1, &c); }
++        VkBufferImageCopy c = {(VkDeviceSize)i * one, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {g_fgen.w, g_fgen.h, 1}}; vkCmdCopyImageToBuffer(cb, i == 0 ? g_fgen.hv[g_fgen.cur ^ 1].img : i == 4 ? g_fgen.hv[g_fgen.cur].img : g_fgen.ov[g_fgen.slot[i - 1]].img, VK_IMAGE_LAYOUT_GENERAL, g_fgd.b, 1, &c); }
+ }
+ static void fgen_dump_write(VkFence f) {
+     if (!g_fgd.on) return; int made = g_fgd.on - 1; g_fgd.on = 0; vkWaitForFences(V.dev, 1, &f, 1, UINT64_MAX); size_t px = (size_t)g_fgen.w * g_fgen.h; uint8_t *o = malloc(px * 3); if (!o) return;
+@@ -146,10 +148,14 @@ static void fgen_dump_write(VkFence f) {
+ // The game's frame im is kept, and m - 1 frames between the one before it and it are made (0 made: the first frame, or after a pause). Returns how many, -1: no frame generation, present im itself
+ static int fgen_frame(vkimg_t *im, int m) {
+     if (!g_ppool || im->layout != VK_IMAGE_LAYOUT_GENERAL || !fgen_ready(im)) return -1;
+-    int ls = ls_ready(); if (ls != g_fgen.ls) { g_fgen.ls = ls; g_fgen.n = 0; g_fgen.ms = 0; }
++    const int fill = dm_framegen_fill(); static int cool; if (m > 1) cool = 0; else if (cool < 1000) cool++;
++    const char *fe = getenv("DM_VK_FILL_LS"); int ls = fill && !(fe && atoi(fe)) ? 0 : ls_ready();   // Auto makes its frames with the port's own: Lossless Scaling's search runs on every frame of the game, added one or not (5.4 ms against 2.3 only where one is added), and took a third of the real ones
++    if (!fill && ls != g_fgen.ls) { g_fgen.ls = ls; g_fgen.n = 0; g_fgen.ms = 0; }
+     uint32_t k = g_fgen.k++ % FG_SLOTS; vkWaitForFences(V.dev, 1, &g_fgen.fence[k], 1, UINT64_MAX);
+     if (g_fgen.timed[k]) { uint64_t t[2]; if (!vkGetQueryPoolResults(V.dev, g_fgen.qp, 2 * k, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT)) { double x = (double)(t[1] - t[0]) * V.props.limits.timestampPeriod / 1e6; g_fgen.ms = g_fgen.ms ? g_fgen.ms * 0.95 + x * 0.05 : x; } }
+-    uint64_t now = mono_ns(); if (now - g_fgen.last_ns > 150000000ull) g_fgen.n = 0; g_fgen.last_ns = now;   // after a pause nothing is between the two
++    uint64_t now = mono_ns(); if (now - g_fgen.last_ns > 150000000ull) g_fgen.n = g_fgen.warm = g_fgen.lumaok[0] = g_fgen.lumaok[1] = g_fgen.flowok[0] = g_fgen.flowok[1] = 0; g_fgen.last_ns = now;   // after a pause nothing is between the two
++    // Auto: nothing is searched while the game fills every vsync itself (240 frames without an added one). Lossless Scaling needs the two frames before, so the port's own makes the first ones
++    const int track = ls && !(fill && cool > 240), lsn = track ? g_fgen.warm : 0; g_fgen.warm = track ? g_fgen.warm + 1 : 0; if (fill && ls && lsn < 2) ls = 0;
+     int fresh = g_fgen.n < (ls ? 2 : 1), c = g_fgen.cur ^= 1, L = g_fgen.levels, made = fresh ? 0 : m - 1; VkCommandBuffer cb = g_fgen.cb[k];
+     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT}; vkBeginCommandBuffer(cb, &bi); vk_img_barrier_all(cb);
+     vkCmdResetQueryPool(cb, g_fgen.qp, 2 * k, 2); vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, g_fgen.qp, 2 * k);
+@@ -161,18 +167,25 @@ static int fgen_frame(vkimg_t *im, int m) {
+     VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {im->w, im->h, 1}};
+     vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, g_fgen.hv[c].img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp); vkCmdFillBuffer(cb, g_fgen.sb, 0, 16, 0); fgen_barrier(cb);
+     const char *ge = getenv("DM_VK_FRAMEGEN_GUARD"); uint32_t guard = ge && !atoi(ge) ? 0 : 4;
++    for (int i = 0; i < 3; i++) g_fgen.slot[i] = i;
++    if (fill && ls && made == 1) g_fgen.slot[0] = 1; else if (fill && ls && made == 2) g_fgen.slot[1] = 2;   // Lossless Scaling's times stay 1/4, 1/2, 3/4: its constants may be in use on the GPU
++    g_fgen.lumaok[c] = g_fgen.flowok[c] = 0;
++    if (track && !ls) ls_frame(cb, c, 0, 4);   // warming up
+     if (ls) {
+-        ls_frame(cb, c, made, m); uint32_t tw = g_fgen.lw[0] / 2, th = g_fgen.lh[0] / 2;
++        ls_frame(cb, c, made, fill ? 4 : m); uint32_t tw = g_fgen.lw[0] / 2, th = g_fgen.lh[0] / 2;
+         if (made && guard) {
+             fgen_run(cb, g_fgen.mask, 2 * FG_LV + 4, g_fgen.w, g_fgen.h, 0, 0, 0, 0); fgen_barrier(cb); fgen_run(cb, g_fgen.tile, 2 * FG_LV + 5, tw, th, 0, 0, 0, 1); fgen_barrier(cb); fgen_run(cb, g_fgen.tile, 2 * FG_LV + 6, tw, th, 0, 0, 0, 0); fgen_barrier(cb);
+-            for (int i = 0; i < made; i++) fgen_run(cb, g_fgen.hud, 2 * FG_LV + 1 + i, g_fgen.w, g_fgen.h, 0, 0, (float)(i + 1) / m, 0);
++            for (int i = 0; i < made; i++) fgen_run(cb, g_fgen.hud, 2 * FG_LV + 1 + g_fgen.slot[i], g_fgen.w, g_fgen.h, 0, 0, fill ? (float)(g_fgen.slot[i] + 1) / 4 : (float)(i + 1) / m, 0);
+         }
+         if (made) fgen_dump_copy(cb, made);
+     }
+-    for (int l = 0; l < L && !ls; l++) { fgen_run(cb, g_fgen.luma, l, g_fgen.lw[l], g_fgen.lh[l], 0, (float)g_fgen.div, 0, l ? 0 : 1); fgen_barrier(cb); }
++    if (fill && made && !ls && !g_fgen.lumaok[c ^ 1]) { const int s = (c ^ 1) * (FG_SETS / 2) - c * (FG_SETS / 2);   // the frame before had no use for it then
++        for (int l = 0; l < L; l++) { fgen_run(cb, g_fgen.luma, s + l, g_fgen.lw[l], g_fgen.lh[l], 0, (float)g_fgen.div, 0, l ? 0 : 1); fgen_barrier(cb); } g_fgen.lumaok[c ^ 1] = 1; }
++    if (!ls && (!fill || made)) g_fgen.lumaok[c] = 1;
++    for (int l = 0; l < L && !ls && (!fill || made); l++) { fgen_run(cb, g_fgen.luma, l, g_fgen.lw[l], g_fgen.lh[l], 0, (float)g_fgen.div, 0, l ? 0 : 1); fgen_barrier(cb); }
+     if (made && !ls) {
+-        for (int l = L - 1; l >= 0; l--) { uint32_t fw = g_fgen.lw[0] / 2 >> l, fh = g_fgen.lh[0] / 2 >> l; fgen_run(cb, g_fgen.flow, FG_LV + l, fw, fh, (float)l, (float)(g_fgen.div << l), 0, (l == L - 1 ? 1 : 0) | (l == 0 ? 2 : 0) | (g_fgen.n > 1 ? 8 : 0)); fgen_barrier(cb); }
+-        fgen_run(cb, g_fgen.med, 2 * FG_LV, g_fgen.lw[0] / 2, g_fgen.lh[0] / 2, 0, 0, 0, 0); if (guard) fgen_run(cb, g_fgen.mask, 2 * FG_LV + 4, g_fgen.w, g_fgen.h, 0, 0, 0, 0); fgen_barrier(cb);
++        for (int l = L - 1; l >= 0; l--) { uint32_t fw = g_fgen.lw[0] / 2 >> l, fh = g_fgen.lh[0] / 2 >> l; fgen_run(cb, g_fgen.flow, FG_LV + l, fw, fh, (float)l, (float)(g_fgen.div << l), 0, (l == L - 1 ? 1 : 0) | (l == 0 ? 2 : 0) | ((fill ? g_fgen.flowok[c ^ 1] : g_fgen.n > 1) ? 8 : 0)); fgen_barrier(cb); }
++        fgen_run(cb, g_fgen.med, 2 * FG_LV, g_fgen.lw[0] / 2, g_fgen.lh[0] / 2, 0, 0, 0, 0); g_fgen.flowok[c] = 1; if (guard) fgen_run(cb, g_fgen.mask, 2 * FG_LV + 4, g_fgen.w, g_fgen.h, 0, 0, 0, 0); fgen_barrier(cb);
+         for (int i = 0; i < made; i++) fgen_run(cb, g_fgen.warp, 2 * FG_LV + 1 + i, g_fgen.w, g_fgen.h, 0, 0, (float)(i + 1) / m, guard);
+         fgen_dump_copy(cb, made);
+     }
+@@ -186,6 +199,32 @@ static int fgen_frame(vkimg_t *im, int m) {
+ }
+ // Whether an added frame is left out, so the frames do not queue up in front of the display. The display's period is not exactly a whole part of the game's (8.37 ms against 25 / 3): a frame whose vsync
+ // would be the last one's is one too many. And when each burst of the last 30 had 1.5 vsyncs or more to spare, one frame less brings the rest a vsync earlier. per: a shown frame's period, first: a burst's first
++// Auto's plan for a frame of the game that is here: how many added ones go before it (0 to 3). Every present takes the next vsync, so frames slower than the display use up the time between a frame
++// being ready and its vsync; when the next one of the game would then come too late, one is added now, which puts all that follows a vsync further out. iv, dev: the game's interval and its spread
++static struct { uint64_t at, least; double iv, dev; int n; uint64_t real, added, by[4], drops; } g_fill;
++// Whether Auto adds frames at all now: by the load reading dynamic resolution goes by (g_dm_load), before frames are missed, or once the game has been slower than the screen for a while for
++// another reason (the CPU). It stays on two seconds after the last such reading, so it does not go on and off
++extern int g_dm_load;
++static int fill_wanted(void) {
++    static uint64_t until, was_at; static double iv; uint64_t now = mono_ns(); double d = (double)(now - was_at) / 1e6; was_at = now; if (d < 50) iv += (d - iv) / 60; else iv = 1000 / 120.0;
++    if (g_dm_load == 2 || iv > 9.2) until = now + 2000000000ull;
++    const int w = now < until; if (w != g_fill_on) { static int said; g_fill_on = w; if (said++ < 200) VKLOG("[perf] frame generation, auto: %s (load %d, %.2f ms a frame)", w ? "on" : "off", g_dm_load, iv); }
++    return w;
++}
++static int fill_plan(void) {
++    uint64_t now = mono_ns(), r = g_refresh_ns; double d = (double)(now - g_fill.at) / 1e6; g_fill.at = now; if (d > 100 || !g_fill.iv) { g_fill.iv = 1000 / 120.0; g_fill.dev = 1; g_fill.least = UINT64_MAX; g_fill.n = 0; }
++    else { double x = d > 50 ? 50 : d; g_fill.dev += (fabs(x - g_fill.iv) - g_fill.dev) / 16; g_fill.iv += (x - g_fill.iv) / 8; }
++    if (++g_fill.real % 600 == 0) { static uint64_t b[4], dr; VKLOG("[perf] frame generation, auto (last 600 of the game's): %.2f ms each (spread %.2f); with 0/1/2/3 added before it %llu / %llu / %llu / %llu; %llu left out; making them %.2f ms", g_fill.iv, g_fill.dev,
++        (unsigned long long)(g_fill.by[0] - b[0]), (unsigned long long)(g_fill.by[1] - b[1]), (unsigned long long)(g_fill.by[2] - b[2]), (unsigned long long)(g_fill.by[3] - b[3]), (unsigned long long)(g_fill.drops - dr), g_fgen.ms); memcpy(b, g_fill.by, sizeof b); dr = g_fill.drops; }
++    if (!r || !g_cad.target || !g_pace_anchor || !g_pace_on || d > 100) return 0;
++    double vk_gpu_ms_recent(void); double g = vk_gpu_ms_recent(), R = (double)r / 1e6, slack = ((double)g_cad.target - (double)now) / 1e6 - (g > 4 ? g : 4) - 3;   // (its vsync is target + r, latched one before)
++    if (slack < 0) slack = R / 2;   // too late already: the pacing starts again half a vsync further out
++    double keep = g_fill.iv + 2 * g_fill.dev + (g_fgen.ms > 0 ? g_fgen.ms : 3); int n = 0; while (n < 3 && slack + (n + 1) * R < keep) n++;
++    double over = slack + R - keep; if (over < 0 || n) over = 0;   // more than a vsync to spare for a second: one of the game's frames is left out, the rest shows a vsync sooner
++    if ((uint64_t)(over * 1e6) < g_fill.least) g_fill.least = (uint64_t)(over * 1e6);
++    if (++g_fill.n >= 120) { if (g_fill.least > r * 5 / 4 && g_fill.least != UINT64_MAX) { g_cad.drop = 1; g_fill.drops++; } g_fill.n = 0; g_fill.least = UINT64_MAX; }
++    g_fill.by[n]++; g_fill.added += (uint64_t)n; return n;
++}
+ static int fgen_skip(uint64_t per, int first) {
+     static uint64_t least = UINT64_MAX; static int n, owed; uint64_t r = g_refresh_ns; if (!r || !g_cad.target || !g_pace_anchor || !g_pace_on) { least = UINT64_MAX; n = 0; owed = 0; return 0; }
+     uint64_t t = pace_snap(g_cad.ideal + per - r / 2, g_pace_anchor, r);
+diff --git a/nxnative/dm/android/gfx_vk_lsfg.inc b/nxnative/dm/android/gfx_vk_lsfg.inc
+index 1346f93..8b3469e 100644
+--- a/nxnative/dm/android/gfx_vk_lsfg.inc
++++ b/nxnative/dm/android/gfx_vk_lsfg.inc
+@@ -170,5 +170,5 @@ static void ls_frame(VkCommandBuffer cb, int cur, int made, int m) {
+         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, g_ls.im[i].img, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}}; vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, (uint32_t)g_ls.nim, b); }
+     if (m != g_ls.m) ls_times(m);
+     if ((int)(++g_ls.fc & 1) != cur) g_ls.fc++;   // its even frames are hv[0]'s
+-    int c = (int)(g_ls.fc % 6); ls_go(cb, g_ls.pre[c], g_ls.npre); for (int i = 0; i < made; i++) ls_go(cb, g_ls.add[c][i], g_ls.nadd);
++    int c = (int)(g_ls.fc % 6); ls_go(cb, g_ls.pre[c], g_ls.npre); for (int i = 0; i < made; i++) ls_go(cb, g_ls.add[c][g_fgen.slot[i]], g_ls.nadd);   // (Auto's one frame is the middle of the three: made in slot 0 and shown from slot 1, it was an old picture)
+ }
+diff --git a/nxnative/dm/android/gfx_vk_present.c b/nxnative/dm/android/gfx_vk_present.c
+index 132e0d6..d867c0e 100644
+--- a/nxnative/dm/android/gfx_vk_present.c
++++ b/nxnative/dm/android/gfx_vk_present.c
+@@ -210,9 +210,10 @@ static int rot_setup(void) {
+     vkUpdateDescriptorSets(V.dev, 1, &wr, 0, NULL);
+     return 1;
+ }
+-int dm_framegen_mult(void); static int g_swap_fg = 1;
++int dm_framegen_mult(void), dm_framegen_fill(void); static int g_swap_fg = 1; static int g_fill_on;   // Auto: added frames are switched on now (fill_wanted)
++static int swap_fg(void) { return dm_framegen_fill() ? 4 : dm_framegen_mult(); }   // the most frames handed over at once
+ static int swap_make(void) {
+-    ANativeWindow *w = dm_front_window(); if (g_swap && g_swap_fg != dm_framegen_mult()) swap_destroy();
++    ANativeWindow *w = dm_front_window(); if (g_swap && g_swap_fg != swap_fg()) swap_destroy();
+     if (w != g_win) { swap_destroy(); g_win = w; }
+     if (!w) return 0;
+     int ww = ANativeWindow_getWidth(w), wh = ANativeWindow_getHeight(w);
+@@ -227,7 +228,7 @@ static int swap_make(void) {
+     if (g_sfmt != g_want) VKRED_ONCE(95, "the surface offers no format %d for the window texture: its picture is %s", g_want, g_want == VK_FORMAT_R8G8B8A8_SRGB ? "darker" : "lighter");
+     g_sext = (VkExtent2D){(uint32_t)ANativeWindow_getWidth(w), (uint32_t)ANativeWindow_getHeight(w)};   // the window as it is now; Android's compositor rotates (identity transform)
+     if (!g_sext.width || !g_sext.height) g_sext = caps.currentExtent;
+-    uint32_t n = caps.minImageCount < 3 ? 3 : caps.minImageCount; int fgm = dm_framegen_mult(); g_swap_fg = fgm; if (fgm > 1 && n < (uint32_t)fgm + 3) n = (uint32_t)fgm + 3;   // (frame generation hands over a burst of frames, each with its time)
++    uint32_t n = caps.minImageCount < 3 ? 3 : caps.minImageCount; int fgm = swap_fg(); g_swap_fg = fgm; if (fgm > 1 && n < (uint32_t)fgm + 3) n = (uint32_t)fgm + 3;   // (frame generation hands over a burst of frames, each with its time)
+     if (caps.maxImageCount && n > caps.maxImageCount) n = caps.maxImageCount;
+     int want = 1; { const char *e = getenv("DM_VK_PRETRANSFORM"); if (e && *e) want = atoi(e) != 0; }
+     VkSurfaceTransformFlagBitsKHR turn = (VkSurfaceTransformFlagBitsKHR)(caps.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR));
+@@ -369,6 +370,7 @@ static void cv_blend(const ov_canvas *cv, int x, int y, const uint8_t c[4], floa
+ }
+ #include "ui_font_gothic.h"
+ #include "ui_font_kaisei.h"
++#include "ui_font_josefin.h"
+ #include "overlay_brick.h"
+ #include "overlay_columbia.h"
+ static void cv_rrect(const ov_canvas *cv, float x0, float y0, float x1, float y1, float rad, const uint8_t c0[4]) {   // a filled rounded rectangle
+@@ -531,7 +533,7 @@ static const char *ovm_display(int i) { return i == OV_STRETCH ? TR("Stretch", "
+ static const char *ovm_menu_btn(int i) { return i ? TR("Auto-hide", "自动隐藏") : TR("Shown", "显示"); }   // the on-screen menu button in play (front_android.c dm_menu_btn_autohide)
+ static const char *ovm_rate(int i) { return i == 0 ? "30" : i == 1 ? "40" : i == 2 ? "60" : i == 3 ? "120" : TR("Max", "不限"); }   // (overlay_layout.h OV_RATES)
+ static const char *ovm_res(int i) { static const char *const n[OV_RES_N] = {"100", "90", "80", "70"}; return n[i]; }   // (OV_RES)
+-static const char *ovm_fg(int i) { static const char *const n[OV_FG_N] = {NULL, "2x", "3x", "4x"}; return i ? n[i] : TR("Off", "关"); }
++static const char *ovm_fg(int i) { static const char *const n[OV_FG_N] = {NULL, "2x", "3x", "4x", "Auto"}; return i ? n[i] : TR("Off", "关"); }
+ static const char *ovm_fg_mode(int i) { return i == 2 ? TR("Quality", "质量") : i ? TR("Balanced", "平衡") : TR("Fast", "快速"); }
+ static const char *ovm_seg(int it, int i) { return it == OVM_ASPECT ? (i ? OV_ASPECTS[i] : TR("Auto", "自动")) : it == OVM_FG ? ovm_fg(i) : it == OVM_FGENGINE ? (i ? "Lossless" : TR("Built-in", "内置")) : it == OVM_FGMODE ? ovm_fg_mode(i) : it == OVM_RES ? ovm_res(i) : it == OVM_SHQ ? (i ? TR("High", "高") : TR("Low", "低")) : it == OVM_RATE ? ovm_rate(i) : it == OVM_DISPLAY ? ovm_display(i) : it == OVM_MODE ? ovm_mode(i) : it == OVM_PAD ? ovm_pad(i) : it == OVM_ZONE ? ovm_zone(i) : ovm_menu_btn(i); }   // a segmented row's names
+ static int ovm_segs(int it) { return it == OVM_ASPECT ? OV_ASPECT_N : it == OVM_FG ? OV_FG_N : it == OVM_FGENGINE ? 2 : it == OVM_FGMODE ? 3 : it == OVM_RES ? OV_RES_N : it == OVM_SHQ ? 2 : it == OVM_RATE ? OV_RATE_N : it == OVM_PAD && ov_scheme_available() ? OV_SCHEME_N : it == OVM_DISPLAY ? OV_DISPLAY_N : it == OVM_MODE || it == OVM_PAD || it == OVM_ZONE || it == OVM_MENU_BTN ? 2 : 0; }   // its segments (0: not a segmented row)
+@@ -1125,7 +1127,7 @@ static void ov_theme_upload(VkCommandBuffer cb, uint32_t k, int lay) {
+     T->t = t; T->upk = k; T->ready = 1;
+ }
+ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: this present's slot (its fence is not signalled yet)
+-    if (ov_brick() && C_ACCENT[0] == 255) { static const uint8_t blue[4] = {62, 134, 220, 255}, clay[4] = {184, 92, 56, 255}; static const uint8_t brass[4] = {198, 146, 62, 255}; memcpy(C_ACCENT, ov_rapture() ? brass : ov_paper() ? clay : blue, 4); }   // the other panels' accent (the text entry, the save picker, the layout editor)
++    if (ov_brick() && C_ACCENT[0] == 255) { static const uint8_t blue[4] = {62, 134, 220, 255}, clay[4] = {184, 92, 56, 255}; static const uint8_t brass[4] = {198, 146, 62, 255}, sea[4] = {92, 190, 166, 255}; memcpy(C_ACCENT, ov_rapture() == 2 ? sea : ov_rapture() ? brass : ov_paper() ? clay : blue, 4); }   // the other panels' accent (the text entry, the save picker, the layout editor)
+     uint32_t w = g_sext.width / ov_div(), h = g_sext.height / ov_div(); int lay = dm_overlay_layout();
+     if (!g_ov.dsl) {
+         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+@@ -1322,7 +1324,7 @@ static uint64_t pace_desired(double period) {   // the frame's desired present t
+     // earlier, the cadence restarts half a vsync further out than that, so the next frames have room for the jitter: restarting at the earliest itself made 31 long frames
+     // in 4,200 (5 shown late), and going on until the target was under a vsync away made 54 in 3,600 go out late
+     double vk_gpu_ms_recent(void); double g = vk_gpu_ms_recent(); uint64_t gpu = (uint64_t)((g > 4 ? g : 4) * 1e6) + 3000000;
+-    static int pull = 1; if (g_pace_n % 30 == 1) { const char *e = getenv("DM_VK_PACE_PULL"); pull = !(e && !atoi(e)) && dm_framegen_mult() == 1; }   // (frame generation has its own: fgen_skip)
++    static int pull = 1; if (g_pace_n % 30 == 1) { const char *e = getenv("DM_VK_PACE_PULL"); pull = !(e && !atoi(e)) && (dm_framegen_mult() == 1 || (dm_framegen_fill() && !g_fill_on)); }   // (frame generation has its own: fgen_skip)
+     uint64_t now = mono_ns(), r = g_refresh_ns, per = (uint64_t)(period * 1e9), was = g_cad.target ? pace_snap(g_cad.ideal + per - r / 2, g_pace_anchor, r) : 0; int rs;
+     uint64_t t = pace_cadence(&g_cad, now, per, r, g_pace_anchor, gpu, g_pace_slip, pull, &rs);
+     if (rs) { g_pace_resync++; if (plog) VKLOG("[perf] pace log: resync, predicted %.2f ms short (GPU estimate %.2f ms)", ((double)(now + gpu + r) - (double)was) / 1e6, gpu / 1e6); }
+@@ -1654,7 +1656,7 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
+     // Without a limit a frame has no time of its own. Android then keeps every one in the window's queue: with frames quicker than the display's the queue stays full, the game runs at the
+     // display's rate and each frame shows ~50 ms after its present call. With a time that is past, the newest due frame is shown and the older ones left out: ~18 ms, and the game runs free
+     // (a time left from an earlier cap did the same by chance: Max ran at 120 or 141 fps on the same view of BioShock Remastered). DM_VK_FREE_NOW=0 (live): no time
+-    if (!ptm.desiredPresentTime && period >= 0 && V.has_dtiming && (dm_pacing_uncapped() || (dm_framegen_mult() > 1 && ov_fg_free()))) { const char *e = getenv("DM_VK_FREE_NOW"); if (!e || atoi(e)) ptm.desiredPresentTime = mono_ns(); }
++    if (!ptm.desiredPresentTime && period >= 0 && V.has_dtiming && (dm_pacing_uncapped() || (dm_framegen_mult() > 1 && !dm_framegen_fill() && ov_fg_free()))) { const char *e = getenv("DM_VK_FREE_NOW"); if (!e || atoi(e)) ptm.desiredPresentTime = mono_ns(); }
+     VkPresentTimesInfoGOOGLE pti = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, NULL, 1, &ptm};
+     if (V.has_dtiming) pi.pNext = &pti;
+     r = vkQueuePresentKHR(V.q, &pi);
+@@ -1737,20 +1739,23 @@ static void *present_thread(void *arg) {
+         pthread_mutex_unlock(&g_pq_mu);
+         if (e.im) {
+             int m = dm_framegen_mult(), made = -1; const int *crop = e.has_crop ? e.crop : NULL; last = e; pthread_mutex_lock(&g_present_mu); int ok = swap_make();
+-            const int fgfree = m > 1 && ov_fg_free() && (dm_pacing_uncapped() || dm_pacing_pin() * m > 125);   // DM_VK_FRAMEGEN_FREE: more frames than the display's ticks: no times asked for, spread over the game's own interval
++            const int fill = dm_framegen_fill(), fgfree = !fill && m > 1 && ov_fg_free() && (dm_pacing_uncapped() || dm_pacing_pin() * m > 125);   // DM_VK_FRAMEGEN_FREE: more frames than the display's ticks: no times asked for, spread over the game's own interval
+             static uint64_t fr_at, fr_iv; if (fgfree) { uint64_t now = mono_ns(), d = now - fr_at; fr_at = now; fr_iv = !fr_iv || d > 100000000ull ? (d > 100000000ull ? 0 : d) : (fr_iv * 7 + d) / 8; } else fr_iv = 0;
+-            if (m > 1 && !fgfree && e.period > 0 && g_refresh_ns) { int most = (int)(e.period * 1e9 / (double)g_refresh_ns + 0.25); if (m > most) m = most; }   // no more frames than the display shows
+-            if (ok && m > 1 && dm_menu_state() < 0) made = fgen_frame(e.im, m);
++            const int fon = fill && dm_menu_state() < 0 && fill_wanted(); if (fill) m = 1 + (fon ? fill_plan() : 0);
++            if (m > 1 && !fill && !fgfree && e.period > 0 && g_refresh_ns) { int most = (int)(e.period * 1e9 / (double)g_refresh_ns + 0.25); if (m > most) m = most; }   // no more frames than the display shows
++            if (ok && (m > 1 || fon) && dm_menu_state() < 0) made = fgen_frame(e.im, m);
+             if (made >= 0) {   // the game's picture is copied: it may draw into it again, while its frames go out one after another
+                 pthread_mutex_lock(&g_pq_mu); g_pq_tail++; g_pq_done = e.n; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
+                 vkimg_t *real = &g_fgen.hist[g_fgen.cur];
++                for (int i = 0; fill && i <= made && ok; i++) {   // each on the next vsync
++                    present_window(i < made ? &g_fgen.out[g_fgen.slot[i]] : real, crop, g_refresh_ns ? (double)g_refresh_ns / 1e9 : e.period, i < made ? 0 : e.n); atomic_fetch_add(&g_fgen_shown, 1); if (!g_swap) ok = swap_make(); }
+                 for (int i = 0; fgfree && i <= made && ok; i++) {
+                     if (i) {   // the next one's turn, or at once when the game's next frame is already here
+                         uint64_t due = fr_at + fr_iv * (uint64_t)i / (uint64_t)(made + 1), now; pthread_mutex_unlock(&g_present_mu); pthread_mutex_lock(&g_pq_mu);
+                         while (g_pq_tail == g_pq_head && (now = mono_ns()) < due) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); uint64_t w = (uint64_t)ts.tv_nsec + (due - now); ts.tv_sec += (time_t)(w / 1000000000ull); ts.tv_nsec = (long)(w % 1000000000ull); pthread_cond_timedwait(&g_pq_cv, &g_pq_mu, &ts); }
+                         pthread_mutex_unlock(&g_pq_mu); pthread_mutex_lock(&g_present_mu); if (!swap_make()) break; }
+                     present_window(i < made ? &g_fgen.out[i] : real, crop, 0, i < made ? 0 : e.n); atomic_fetch_add(&g_fgen_shown, 1); if (!g_swap) ok = swap_make(); }
+-                for (int i = 0; !fgfree && i <= made && ok; i++) { if (i < made && fgen_skip((uint64_t)(e.period * 1e9 / (made + 1)), i == 0)) continue;
++                for (int i = 0; !fgfree && !fill && i <= made && ok; i++) { if (i < made && fgen_skip((uint64_t)(e.period * 1e9 / (made + 1)), i == 0)) continue;
+                     present_window(i < made ? &g_fgen.out[i] : real, crop, e.period / (made + 1), i < made ? 0 : e.n); atomic_fetch_add(&g_fgen_shown, 1); if (!g_swap) ok = swap_make(); }
+                 pthread_mutex_unlock(&g_present_mu); continue;
+             }
+@@ -1795,7 +1800,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
+     static int game_rate = -1; static uint64_t game_rate_at; double wperiod = period;
+     if (game_rate < 0 || g_presents - game_rate_at >= 60) { game_rate = dm_pacing_window_game_rate(); game_rate_at = g_presents; }
+     if (game_rate) { int nvn_game_fps(void); int gf = nvn_game_fps(); if (gf > 0 && 1.0 / gf < wperiod) wperiod = 1.0 / gf; }
+-    if (dm_framegen_mult() > 1) wperiod /= dm_framegen_mult();
++    if (dm_framegen_fill()) wperiod = 1.0 / 120; else if (dm_framegen_mult() > 1) wperiod /= dm_framegen_mult();
+     static ANativeWindow *rate_win; static double rate_period, want_period; static uint64_t want_since;
+     if (wperiod != want_period) { want_period = wperiod; want_since = g_presents; }
+     if (g_win && (g_win != rate_win || (wperiod != rate_period && (wperiod < rate_period || g_presents - want_since >= 60)))) { rate_win = g_win; rate_period = wperiod; dm_perf_window(g_win, wperiod > 0 ? 1.0 / wperiod : dm_pacing_uncapped() ? 120 : 60); }
+diff --git a/nxnative/dm/android/gfx_vk_tex.c b/nxnative/dm/android/gfx_vk_tex.c
+index c25cd2d..7eb202d 100644
+--- a/nxnative/dm/android/gfx_vk_tex.c
++++ b/nxnative/dm/android/gfx_vk_tex.c
+@@ -366,6 +366,25 @@ static uint64_t pkg_hash(const uint8_t *m, size_t n) {   // FNV-1a over 8-byte w
+     for (; i < n; i++) h = (h ^ m[i]) * 1099511628211ull;
+     return h;
+ }
++// A hash per level and layer of the guest bytes, as pkg_hash is of all of them. 0: too many, or a layout without slices
++static uint32_t pkg_slice_hashes(const vkimg_t *im, const tex_t *t, uint64_t h[64]) {
++    uint32_t n = im->levels * im->layers; if (n < 2 || n > 64 || t->L.layers != im->layers) return 0;
++    for (unsigned lv = 0; lv < im->levels; lv++) for (unsigned ly = 0; ly < im->layers; ly++) {
++        uint64_t off, len; if (!nvn_tex_level_slice(&t->d, &t->L, lv, ly, &off, &len) || off + len > t->L.size) return 0;
++        h[lv * im->layers + ly] = pkg_hash(t->mem + off, len);
++    }
++    return n;
++}
++// The GPU has just filled these layers of a level by a copy: what guest memory holds there now is older than that, and an upload leaves the level alone until those bytes change. Also before the
++// first upload: BioShock 2 copies a texture's small levels in and only then writes the large ones, and that first upload put zeros over the normal maps' small levels (black plants)
++void vk_tex_level_copied(vkimg_t *im, const tex_t *t, uint32_t lv, uint32_t ly0, uint32_t nly) {
++    const uint32_t n = im->levels * im->layers; if (n < 2 || n > 64 || !t->mem || !t->pool || t->L.layers != im->layers || sparse_tex(t) || (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return;
++    if (im->pkg_nlh != n) { free(im->pkg_lh); im->pkg_lh = malloc(n * sizeof *im->pkg_lh); im->pkg_nlh = im->pkg_lh ? n : 0; im->pkg_lhv = 0; if (!im->pkg_lh) return; }
++    for (uint32_t ly = ly0; ly < ly0 + nly && ly < im->layers && lv < im->levels; ly++) {
++        uint64_t off, len; const uint32_t i = lv * im->layers + ly; if (!nvn_tex_level_slice(&t->d, &t->L, lv, ly, &off, &len) || off + len > t->L.size) return;
++        im->pkg_lh[i] = pkg_hash(t->mem + off, len); im->pkg_lhv |= 1ull << i;
++    }
++}
+ // since: only the levels and layers with a page written after that stamp (an upload again of an image that holds every earlier one), or NULL for all of them
+ static void pkg_upload(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track_writes, const uint64_t *since) {
+     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
+@@ -403,12 +422,21 @@ static size_t pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int tra
+     // of the replay (up to 33 MB and 12.8 ms in a fight); level by level it was 0.4-1 MB and 0.4-0.6 ms. The pages are protected and stamped before the check,
+     // so a write racing it is seen either now or at the next lookup
+     int part = since && track_writes && !im->pkg_sparse && !linear && !f->dec && t->L.layers == im->layers && (im->levels > 1 || im->layers > 1);
++    uint64_t same = 0;   // same: levels and layers whose bytes are as last uploaded, the GPU's content stays
+     if (!im->pkg_sparse && track_writes) {
+         nvn_dirty_protect(t->mem, t->L.size);
+         im->pkg_stamp = s0; im->pkg_span = nvn_dirty_span(t->mem, t->L.size); im->pkg_seen = im->pkg_stamp;
+         im->pkg_mem = t->mem; im->pkg_len = t->L.size; im->pkg_released = 0;
+         // (a hash of all of it would cost about what the partial upload saves; the GPU-written check below uploads an image whose hash is not its storage's)
+         if (part) im->pkg_nohash = 1; else { im->pkg_hash = pkg_hash(t->mem, t->L.size); im->pkg_nohash = 0; }
++        // Which levels the CPU changed since, for an image the GPU wrote too: only those are uploaded. BioShock 2 fills some levels of a texture with WriteTexels and the
++        // others with buffer to texture copies: uploaded whole after the copies, its small steam and spark textures got leftovers of other textures in their lower levels
++        uint64_t h[64]; uint32_t n = part || linear || f->dec ? 0 : pkg_slice_hashes(im, t, h);
++        if (n && im->gpu_w && im->pkg_lh && im->pkg_nlh == n) for (uint32_t i = 0; i < n; i++) if (im->pkg_lhv >> i & 1 && h[i] == im->pkg_lh[i]) same |= 1ull << i;
++        if (n && im->pkg_nlh != n) { free(im->pkg_lh); im->pkg_lh = malloc(n * sizeof *h); }
++        im->pkg_nlh = n && im->pkg_lh ? n : 0; im->pkg_lhv = im->pkg_nlh ? ~0ull >> (64 - n) : 0; if (im->pkg_nlh) memcpy(im->pkg_lh, h, n * sizeof *h);
++        if (same) { static int nl; if (nl++ < 16) VKLOG("texture %ux%u nvn format %#x at %p: the CPU wrote some of its levels and the GPU others: only the CPU's are uploaded (kept %#llx of %u)", t->d.width, t->d.height,
++            t->d.format, (const void *)t->mem, (unsigned long long)same, n); }
+     }
+     size_t took = 0;
+     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1, bpb = f->bpb;
+@@ -418,6 +446,7 @@ static size_t pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int tra
+         uint32_t bx = (w + bw - 1) / bw, by = (h + bh - 1) / bh; size_t pitch = (size_t)bx * bpb, slab = pitch * by * z;
+         for (unsigned ly = 0; ly < im->layers; ly++) {
+             uint64_t sl_off, sl_len;
++            if (same && same >> (lv * im->layers + ly) & 1) continue;
+             if (part) { if (!nvn_tex_level_slice(&t->d, &t->L, lv, ly, &sl_off, &sl_len)) took += slab; else if (nvn_dirty_since_span(im->pkg_span, t->mem + sl_off, sl_len, *since)) took += sl_len; else continue; }
+             VkBuffer sb; VkDeviceSize so; uint8_t *blocks = f->dec ? malloc(slab) : NULL, *dst = blocks ? blocks : vk_scratch(slab, 16, &sb, &so);
+             if (f->dec && !blocks) { free(copy); return took; }
+@@ -491,7 +520,7 @@ static uint64_t g_img_n, g_img_bytes, g_img_evicted;   // live images and their
+ void ue3_btn_drop(vkimg_t *im);   // gfx_vk_ue3_buttons.c
+ static void img_drop(vkimg_t *im) { ue3_btn_drop(im); if (im->bc_draw) { vkimg_t *d = im->bc_draw; vk_lrz_forget(d); vk_tex_view_drop_all(d); if (d->sub) vk_defer_free_image_sub(d->img, d->sub); else vk_defer_free_image(d->img, d->mem); free(d->bc_tex); free(d); }
+     if (im->fb_twin) { vkimg_t *d = im->fb_twin; vk_tex_view_drop_all(d); if (d->sub) vk_defer_free_image_sub(d->img, d->sub); else vk_defer_free_image(d->img, d->mem); free(d); }
+-    vk_lrz_forget(im); if (im->lin_mem) nvn_dirty_release(im->lin_mem, im->lin_len); if (im->packaged && !im->pkg_released && im->pkg_mem) nvn_dirty_release(im->pkg_mem, im->pkg_len); g_img_n--; g_img_bytes -= im->size > 0 ? (uint64_t)im->size : 0; alias_unlink(im); vk_tex_view_drop_all(im); if (im->full) vk_defer_free_view(im->full); if (im->sub) vk_defer_free_image_sub(im->img, im->sub); else vk_defer_free_image(im->img, im->mem); free(im); }
++    vk_lrz_forget(im); if (im->lin_mem) nvn_dirty_release(im->lin_mem, im->lin_len); if (im->packaged && !im->pkg_released && im->pkg_mem) nvn_dirty_release(im->pkg_mem, im->pkg_len); g_img_n--; g_img_bytes -= im->size > 0 ? (uint64_t)im->size : 0; alias_unlink(im); vk_tex_view_drop_all(im); if (im->full) vk_defer_free_view(im->full); if (im->sub) vk_defer_free_image_sub(im->img, im->sub); else vk_defer_free_image(im->img, im->mem); free(im->pkg_lh); free(im); }
+ void vk_bc_log(const vkimg_t *im, const char *what, uint64_t src);
+ static void evict_overlaps(uint64_t pool, int64_t off, int64_t size) {
+     akey ks[64]; int n = 0;
+diff --git a/nxnative/dm/android/overlay_brick.h b/nxnative/dm/android/overlay_brick.h
+index 4ae89b1..80d5d60 100644
+--- a/nxnative/dm/android/overlay_brick.h
++++ b/nxnative/dm/android/overlay_brick.h
+@@ -12,7 +12,7 @@
+ #include "ui_font_dinish.h"
+ // the Columbia style (overlay_columbia.h) in this one's places
+ static const uint8_t *pm_ink(const uint8_t c[4]); static void pm_box(const ov_canvas *cv, float x0, float y0, float x1, float y1, int sel, int fill, int red);
+-static float bk_track(float cap) { return ov_rapture() ? cap * 0.05f : ov_paper() ? cap * 0.085f : 0; }   // (its letters stand a little apart)
++static float bk_track(float cap) { return ov_rapture() ? cap * (ov_rapture() == 2 ? 0.06f : 0.05f) : ov_paper() ? cap * 0.085f : 0; }   // (its letters stand a little apart)
+ static float bk_size(void) { return ov_rapture() ? 0.80f : 1; }   // (Kaisei Decol is wider than the others, so smaller)
+ __attribute__((weak)) int dm_pad_scheme(void) { return 0; }
+ __attribute__((weak)) int dm_menu_exit_sel(void) { return 0; }   // front_android.c: a controller has Exit game selected on the bottom row (left and right choose its half)
+@@ -21,7 +21,7 @@ static const uint8_t BK_RIM[4] = {98, 170, 245, 255}, BK_FACE[4] = {7, 11, 18, 2
+ static stbtt_fontinfo g_bkf; static float g_bk_cap;   // a capital's height in font units
+ static int bk_font(void) {
+     static int st; if (st) return st > 0;
+-    int x0, y0, x1, y1 = 0; st = stbtt_InitFont(&g_bkf, ov_rapture() ? UI_FONT_KAISEI : ov_paper() ? UI_FONT_GOTHIC : UI_FONT_TTF, 0) && stbtt_GetCodepointBox(&g_bkf, 'H', &x0, &y0, &x1, &y1) && y1 > 0 ? 1 : -1;
++    int x0, y0, x1, y1 = 0; st = stbtt_InitFont(&g_bkf, ov_rapture() == 2 ? UI_FONT_JOSEFIN : ov_rapture() ? UI_FONT_KAISEI : ov_paper() ? UI_FONT_GOTHIC : UI_FONT_TTF, 0) && stbtt_GetCodepointBox(&g_bkf, 'H', &x0, &y0, &x1, &y1) && y1 > 0 ? 1 : -1;
+     g_bk_cap = (float)y1; return st > 0;
+ }
+ static int bk_has(const char *s) {   // every letter is in the font
+diff --git a/nxnative/dm/android/overlay_columbia.h b/nxnative/dm/android/overlay_columbia.h
+index dc1dfc5..e90041b 100644
+--- a/nxnative/dm/android/overlay_columbia.h
++++ b/nxnative/dm/android/overlay_columbia.h
+@@ -1,8 +1,8 @@
+ // The overlay's Columbia style (DM_MENU_STYLE=columbia, overlay_layout.h ov_paper): BioShock Infinite's own menus as a drawing, nothing of the game's in it: a carved red wooden frame round
+ // parchment, a line border with scalloped corners, a green title plaque, a line of help under it, and each value between two arrows. The brick style's rows, tabs and smooth letters
+ // (League Gothic here), so the touches and the keys are the same code. Included by gfx_vk_present.c after overlay_brick.h's letters; the menu itself: overlay_columbia_menu.h
+-// The colours by their job: the letters, the quiet letters, the letters on the chosen row, an armed Exit, the chosen row's band; [1] = the Rapture style's (overlay_rapture.h)
+-static const uint8_t PM_COL[5][2][4] = {{{58, 32, 27, 255}, {236, 208, 142, 255}}, {{104, 66, 48, 255}, {170, 144, 94, 255}}, {{255, 246, 224, 255}, {30, 20, 8, 255}}, {{150, 38, 26, 255}, {150, 38, 26, 255}}, {{176, 112, 62, 190}, {214, 166, 82, 255}}};
++// The colours by their job: the letters, the quiet letters, the letters on the chosen row, an armed Exit, the chosen row's band; [1] and [2] = the Rapture style's two looks (overlay_rapture.h)
++static const uint8_t PM_COL[5][3][4] = {{{58, 32, 27, 255}, {236, 208, 142, 255}, {226, 240, 226, 255}}, {{104, 66, 48, 255}, {170, 144, 94, 255}, {134, 178, 164, 255}}, {{255, 246, 224, 255}, {30, 20, 8, 255}, {6, 30, 30, 255}}, {{150, 38, 26, 255}, {150, 38, 26, 255}, {158, 52, 30, 255}}, {{176, 112, 62, 190}, {214, 166, 82, 255}, {104, 208, 182, 255}}};
+ #define PM_INK PM_COL[0][ov_rapture()]
+ #define PM_SOFT PM_COL[1][ov_rapture()]
+ #define PM_CREAM PM_COL[2][ov_rapture()]
+@@ -12,7 +12,7 @@ static _Thread_local int g_pm_on;   // a panel is being drawn: the other styles'
+ static const uint8_t *pm_ink(const uint8_t c[4]) { return !g_pm_on ? c : c[0] >= 245 && c[1] >= 245 && c[2] >= 245 ? PM_INK : c[0] == 200 && c[1] == 200 ? PM_SOFT : c; }
+ static void pm_fill(const uint8_t c[4], uint8_t o[4]) {   // the same for a filled shape
+     memcpy(o, c, 4); if (!g_pm_on) return;
+-    if (c[0] >= 245 && c[1] >= 245 && c[2] >= 245) memcpy(o, PM_INK, 3); else if (c[0] < 20 && c[2] < 24) { static const uint8_t f[2][3] = {{230, 201, 152}, {12, 38, 34}}; memcpy(o, f[ov_rapture()], 3); o[3] = 250; } else if (c[0] == 80 && c[1] == 80) { static const uint8_t f[2][3] = {{186, 144, 98}, {58, 78, 62}}; memcpy(o, f[ov_rapture()], 3); }
++    if (c[0] >= 245 && c[1] >= 245 && c[2] >= 245) memcpy(o, PM_INK, 3); else if (c[0] < 20 && c[2] < 24) { static const uint8_t f[3][3] = {{230, 201, 152}, {12, 38, 34}, {10, 44, 46}}; memcpy(o, f[ov_rapture()], 3); o[3] = 250; } else if (c[0] == 80 && c[1] == 80) { static const uint8_t f[3][3] = {{186, 144, 98}, {58, 78, 62}, {44, 92, 86}}; memcpy(o, f[ov_rapture()], 3); }
+ }
+ static float pm_clamp(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+ static float pm_hash(int x, int y) { uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u; h = (h ^ h >> 13) * 1274126177u; return (float)((h ^ h >> 16) & 0xffff) / 65535.0f; }
+@@ -66,7 +66,7 @@ static void pm_panel(const ov_canvas *cv, int kind) {   // the empty panel over
+     typeof(&keep[0]) q = &keep[kind == 1 ? 0 : 1]; uint32_t w = cv->w, h = cv->h;
+     if (!q->px || q->w != w || q->h != h) {
+         free(q->px); q->px = malloc((size_t)w * h * 4); q->w = w; q->h = h; float k = 1000.0f / h;
+-        for (uint32_t y = 0; q->px && y < h; y++) for (uint32_t x = 0; x < w; x++) { float c[3] = {38, 24, 10}, a = 1, X = (x + 0.5f) * k, Y = (y + 0.5f) * k; if (!ov_rapture()) pm_pixel(X, Y, w * k, kind, c); else a = (kind == 1 ? rp_pixel1 : rp_thin)(X, Y, w * k, c); uint8_t *o = q->px + 4 * ((size_t)y * w + x); for (int i = 0; i < 3; i++) o[i] = (uint8_t)(c[i] < 0 ? 0 : c[i] > 255 ? 255 : c[i]); o[3] = (uint8_t)(255 * a); }
++        for (uint32_t y = 0; q->px && y < h; y++) for (uint32_t x = 0; x < w; x++) { float c[3] = {38, 24, 10}, a = 1, X = (x + 0.5f) * k, Y = (y + 0.5f) * k; if (!ov_rapture()) pm_pixel(X, Y, w * k, kind, c); else a = (kind != 1 ? rp_thin : ov_rapture() == 2 ? rp_pixel2 : rp_pixel1)(X, Y, w * k, c); uint8_t *o = q->px + 4 * ((size_t)y * w + x); for (int i = 0; i < 3; i++) o[i] = (uint8_t)(c[i] < 0 ? 0 : c[i] > 255 ? 255 : c[i]); o[3] = (uint8_t)(255 * a); }
+     }
+     for (uint32_t y = 0; q->px && y < h; y++) memcpy(cv->px + 4 * ((size_t)(cv->y0 + y) * cv->stride + cv->x0), q->px + 4 * (size_t)y * w, (size_t)w * 4);
+     pthread_mutex_unlock(&g_pm_mu);
+diff --git a/nxnative/dm/android/overlay_columbia_menu.h b/nxnative/dm/android/overlay_columbia_menu.h
+index c7c0291..a1728ff 100644
+--- a/nxnative/dm/android/overlay_columbia_menu.h
++++ b/nxnative/dm/android/overlay_columbia_menu.h
+@@ -1,8 +1,8 @@
+ // The pause menu in the Columbia style (overlay_columbia.h), drawn for ov_menu_panel: the same rows at the same places (overlay_layout.h)
+-static const char *vg_label(int it) {   // BioShock Remastered's switches in Infinite's rows (hle_vengeance.c)
++static const char *vg_label(int it) {   // the Vengeance engine's switches (BioShock, BioShock 2) in Infinite's rows (hle_vengeance.c)
+     if (dm_ui_zh()) return NULL;
+     switch (it) {
+-    case OVM_RES: return "Resolution %";
++    case OVM_RES: return ov_rapture() == 2 ? NULL : "Resolution %";
+     case OVM_SUN: return "Shadows";
+     case OVM_AO: return "Water ripples";
+     case OVM_SHAFTS: return "Reflections";
+@@ -14,8 +14,8 @@ static const char *vg_label(int it) {   // BioShock Remastered's switches in Inf
+ static const char *vg_note(int it) {
+     switch (it) {
+     case OVM_FOV: return "How wide you see. 100 is the game's own. Wider shows more and can run slower.";
+-    case OVM_DYNRES: return "Lowers the picture's size while a scene is heavy. Runs cooler. Not used at Max.";
+-    case OVM_RES: return "The size of the picture. Lower is faster and softer.";
++    case OVM_DYNRES: return ov_rapture() == 2 ? "Lowers the 3D picture while a scene is heavy. At Max it aims for 120 fps." : "Lowers the picture's size while a scene is heavy. Runs cooler. Not used at Max.";
++    case OVM_RES: return ov_rapture() == 2 ? NULL : "The size of the picture. Lower is faster and softer.";
+     case OVM_SUN: return "Shadows of people and things. Off is faster.";
+     case OVM_AO: return "Rings on the water where something touches it.";
+     case OVM_SHAFTS: return "Mirror images in water and polished floors.";
+@@ -31,7 +31,8 @@ static const char *pm_note(int it) {   // the line under the title: what the cho
+     switch (it) {
+     case OVM_MODE: return "Docked is sharper. Handheld is easier on the chip.";
+     case OVM_RATE: return "The highest frame rate the game runs at. Lower runs cooler.";
+-    case OVM_FG: return "Adds frames between the game's own: 60 shows as 120 with 2x. Slightly more delay.";
++    case OVM_FG: if (ov_fg() == 4) return "Runs up to 120. The built-in generator adds frames only where it falls short.";
++        return "Adds frames between the game's own: 60 shows as 120 with 2x. Slightly more delay.";
+     case OVM_LOD: return "Draws far away models with fewer triangles. Faster in big rooms.";
+     case OVM_FGFREE: return "Follows the Frame rate row, not 60, 40 or 30. Can pass 120. Runs hotter.";
+     case OVM_FGENGINE: { int st = dm_framegen_lossless() ? dm_lsfg_status() : 2; return st == 2 ? "Built-in needs nothing. Lossless uses your own copy of Lossless Scaling." : st == 1 ? "Lossless Scaling makes the added frames, from your own copy." :
+@@ -118,7 +119,7 @@ static void pm_menu(const ov_canvas *cv, int st, int position) {
+     }
+     int count = ov_menu_body_count(tab), limit = ov_menu_scroll_limit(tab);
+     if (limit) {   // the scrollbar: a thin rule, a dark bar with bright ends on it
+-        float h = body.h, th = h * OVM_VISIBLE / count, x = p[2] - (PM_LINE + 20) * u, y = (h - th) * fminf(offset, limit) / limit; static const uint8_t B[2][2][4] = {{{38, 26, 26, 255}, {214, 206, 190, 255}}, {{166, 122, 58, 255}, {255, 226, 150, 255}}}; const uint8_t *bar = B[ov_rapture()][0], *end = B[ov_rapture()][1];
++        float h = body.h, th = h * OVM_VISIBLE / count, x = p[2] - (PM_LINE + 20) * u, y = (h - th) * fminf(offset, limit) / limit; static const uint8_t B[3][2][4] = {{{38, 26, 26, 255}, {214, 206, 190, 255}}, {{166, 122, 58, 255}, {255, 226, 150, 255}}, {{74, 118, 102, 255}, {176, 214, 190, 255}}}; const uint8_t *bar = B[ov_rapture()][0], *end = B[ov_rapture()][1];
+         pm_rect(&body, x - u, 0, x + u, h, PM_SOFT); pm_rect(&body, x - 5 * u, y, x + 5 * u, y + th, bar); pm_rect(&body, x - 2 * u, y + 5 * u, x + 2 * u, y + 24 * u, end); pm_rect(&body, x - 2 * u, y + th - 24 * u, x + 2 * u, y + th - 5 * u, end);
+     }
+ }
+diff --git a/nxnative/dm/android/overlay_layout.h b/nxnative/dm/android/overlay_layout.h
+index 2b16fd7..f5a6fb7 100644
+--- a/nxnative/dm/android/overlay_layout.h
++++ b/nxnative/dm/android/overlay_layout.h
+@@ -307,12 +307,12 @@ static inline int ov_res(void) { const char *e = getenv("DM_UE3_RES"); int v = e
+ // tabs keep their numbers and places, so touches and keys are the same code; what each tab holds and their order from left to right (Picture first) are its own
+ static inline int ov_brick(void) { const char *e = getenv("DM_MENU_STYLE"); return e && (e[0] == 'b' || e[0] == 'c' || e[0] == 'r'); }
+ static inline int ov_paper(void) { const char *e = getenv("DM_MENU_STYLE"); return e && (e[0] == 'c' || e[0] == 'r'); }   // the Columbia style (overlay_columbia.h): the brick style's rows and smooth letters in another panel
+-static inline int ov_rapture(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_MENU_STYLE"); on = e && e[0] == 'r'; } return on; }   // the Rapture style (overlay_rapture.h): the Columbia style's drawing in brass and sea green (read once: it is asked for each texel)
++static inline int ov_rapture(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_MENU_STYLE"); on = e && e[0] == 'r' ? strchr(e, '2') ? 2 : 1 : 0; } return on; }   // the Rapture style (overlay_rapture.h): the Columbia style's drawing in brass and sea green, 2 (rapture2) in sea-worn copper and wet glass (read once: it is asked for each texel)
+ // Frame generation (gfx_vk_framegen.inc): a profile's DM_VK_FRAMEGEN shows its rows, how many frames for one of the game's (0 off, 2 to 4), its mode and the protection of still lettering;
+ // Field of view: a profile's DM_UE3_FOV (hle_ue3.c), degrees. settings.txt framegen=, fg_mode=, fg_hud=, fov=
+-#define OV_FG_N 4
++#define OV_FG_N 5
+ static inline int ov_fg_available(void) { const char *e = getenv("DM_VK_FRAMEGEN"); return e && *e; }
+-static inline int ov_fg(void) { const char *e = getenv("DM_VK_FRAMEGEN"); int v = e ? atoi(e) : 0; return v >= 2 && v <= 4 ? v - 1 : 0; }   // the row's index: Off, 2x, 3x, 4x
++static inline int ov_fg(void) { const char *e = getenv("DM_VK_FRAMEGEN"); int v = e ? atoi(e) : 0; return v >= 2 && v <= 5 ? v - 1 : 0; }   // the row's index: Off, 2x, 3x, 4x, Auto (5)
+ // Simpler models at a distance (gfx_vk_exec_lod.inc): a profile's DM_VK_LOD_PX shows the row; on is OV_LOD_PX, off 0. settings.txt lod=
+ #define OV_LOD_PX "1.5"
+ static inline int ov_lod_available(void) { const char *e = getenv("DM_VK_LOD_PX"); return e && *e; }
+@@ -420,6 +420,7 @@ static inline int ov_menu_item(int tab, int row) {
+     if (item == OVM_FGENGINE && !getenv("DM_VK_FRAMEGEN_ENGINE")) return -1;
+     if (item == OVM_FOV && !ov_fov_available()) return -1;
+     if (item == OVM_LOD && !ov_lod_available()) return -1;
++    if (item == OVM_SHAFTS && ov_rapture() == 2) return -1;   // BioShock 2 has the reflections switch, but nothing in its code reads it
+     if (item == OVM_ASPECT && !ov_aspect_available()) return -1;
+     if ((item == OVM_RES || ov_gx_bit(item) >= 0) && !ov_gfx_available()) return -1;
+     if (ov_gfx_tab()) { if (tab == 1 && (item == OVM_MODE || item == OVM_RATE || item == OVM_DYNRES || item == OVM_SUN || item == OVM_SR || item == OVM_SHARP)) return -1; }   // (the Graphics tab has them)
+diff --git a/nxnative/dm/android/overlay_rapture.h b/nxnative/dm/android/overlay_rapture.h
+index 0c1d026..e19efb6 100644
+--- a/nxnative/dm/android/overlay_rapture.h
++++ b/nxnative/dm/android/overlay_rapture.h
+@@ -1,7 +1,8 @@
+ // The overlay's Rapture style (DM_MENU_STYLE=rapture, overlay_layout.h ov_rapture): the Columbia style's rows at the same places, drawn as the setup app's BioShock section is (its
+-// overlay_rapture.h, look 1, is where these shapes come from; change both together): a brass Art Deco frame with stepped corners round dark green lacquer, a fan at the top and the bottom,
++// overlay_rapture.h is where these shapes come from, look 1 here, look 2 (BioShock 2's section) for DM_MENU_STYLE=rapture2: a riveted frame of sea-worn copper round wet glass, a station sign's title; change both together): a brass Art Deco frame with stepped corners round dark green lacquer, a fan at the top and the bottom,
+ // gold letters (Kaisei Decol). A drawing by code, nothing of the game's in it. Places are thousandths of the panel's height. Included by overlay_columbia.h, whose helpers it uses
+ static float rp_step(float v, float a, float b) { v = pm_clamp((v - a) / (b - a)); return v * v * (3 - 2 * v); }
++static float rp_round(float x, float y, float hw, float hh, float r) { return pm_box_sd(x, y, hw - r, hh - r) - r; }
+ static float rp_deco(float x, float y, float hw, float hh, float s) {   // a box whose corners go in by two steps
+     return fminf(pm_box_sd(x, y, hw, hh - 2 * s), fminf(pm_box_sd(x, y, hw - s, hh - s), pm_box_sd(x, y, hw - 2 * s, hh))); }
+ static void rp_metal(float c[3], float v, const float base[3], const float lit[3], const float dark[3]) { memcpy(c, base, 12); if (v > 0.5f) pm_mix(c, lit, (v - 0.5f) * 1.7f); else pm_mix(c, dark, (0.5f - v) * 1.9f); }
+@@ -33,22 +34,51 @@ static float rp_pixel1(float X, float Y, float W, float c[3]) {   // the panel;
+     float cx = fabsf(x) - (hw - 62), cy = fabsf(y) - (hh - 62), v = rp_dome(cx * (x < 0 ? -1 : 1), cy * (y < 0 ? -1 : 1), 9); if (v >= 0) rp_metal(c, v, BR_BASE, BR_LIT, BR_DARK);
+     return cover;
+ }
++static const float CU_BASE[3] = {74, 118, 102}, CU_LIT[3] = {176, 214, 190}, CU_DARK[3] = {14, 26, 24}, RUST[3] = {104, 52, 24}, LIP[3] = {186, 146, 78};
++static float rp_pixel2(float X, float Y, float W, float c[3]) {   // BioShock 2's panel
++    float x = X - W / 2, y = Y - 500, hw = W / 2 - 2, hh = 498, d = -rp_round(x, y, hw, hh, 74), cover = pm_clamp(0.5f + d), n = pm_noise(X * 0.012f, Y * 0.012f), m = pm_noise(X * 0.35f, Y * 0.35f), w1 = pm_noise(X * 0.035f + 9, Y * 0.022f), w2 = pm_noise(X * 0.11f, Y * 0.06f); if (cover <= 0) return 0;
++    float ax = fabsf(x), o = -rp_round(x, y, hw - 52, hh - 52, 58);   // into the opening
++    o = fminf(o, fmaxf(Y - 78, (ax - 190) * 0.72f + (Y - 52) * 0.4f)); o = fminf(o, fmaxf(946 - 14 - Y, (ax - 170) * 0.72f + (948 - Y) * 0.4f));   // the middle piece above and below
++    float up = fabsf(y) / hh > ax / hw ? (y < 0 ? 1 : -1) : (x < 0 ? 0.6f : -0.6f), rust = rp_step(0.65f * w1 + 0.35f * w2 + 0.10f * (Y / 1000), 0.52f, 0.72f);
++    if (o < 0) {
++        float v = 0.42f + 0.24f * (n - 0.5f) + 0.22f * (m - 0.5f) * (0.5f + rust); if (d < 9) v += 0.36f * up * (1 - d / 9); else if (d < 13) v -= 0.22f; if (o > -7) v -= 0.30f * up; else if (o > -10) v += 0.22f * up;
++        rp_metal(c, v, CU_BASE, CU_LIT, CU_DARK); pm_mix(c, RUST, 0.72f * rust);
++        float ex = hw - ax, ey = hh - fabsf(y), r = 0, bx = 0, by = 0;   // bolts: a great one in each corner, small ones along the sides
++        if (ex < 120 && ey < 120) { bx = (ex - 44) * (x < 0 ? 1 : -1); by = (ey - 44) * (y < 0 ? 1 : -1); r = 21; }
++        else if (ey < 52) { float g = 118, u = ax / g; if (ax > 236) { bx = (u - floorf(u) - 0.5f) * g * (x < 0 ? -1 : 1); by = (ey - 27) * (y < 0 ? 1 : -1); r = 9; } }
++        else if (ex < 52) { float g = 118, u = fabsf(y) / g + 0.5f; by = (u - floorf(u) - 0.5f) * g * (y < 0 ? -1 : 1); bx = (ex - 27) * (x < 0 ? 1 : -1); r = 9; }
++        if (r > 0) { float q = hypotf(bx - r * 0.18f, by - r * 0.22f) / r; if (q < 1.35f) pm_mix(c, CU_DARK, 0.75f * pm_clamp((1.35f - q) * 3)); float t = rp_dome(bx, by, r); if (t >= 0) { rp_metal(c, t * 0.95f, CU_BASE, CU_LIT, CU_DARK); pm_mix(c, RUST, 0.45f * w2 + 0.25f * rust); } }
++        for (int k = 0; k < 2; k++) {   // the ribs of the middle pieces
++            float yy = k ? 1000 - Y : Y, h = k ? 66 : 76; if (ax < 150 && yy < h && yy > 8) { float a = k ? atan2f(ax, 96 - yy) * 5.2f : ax / 26; float f = fabsf(a - roundf(a)); if (ax < (k ? 118 : 130) && f < (k ? 0.05f + 1.0f / (100 - yy) : 0.06f)) pm_mix(c, CU_DARK, 0.75f); else if (f < 0.13f) pm_mix(c, LIP, 0.35f); } }
++        return cover;
++    }
++    // wet glass: light from the upper right, ripples near the top, drops that ran down
++    float s = (x * 0.92f + (Y - 40) * 0.55f) / 95, ray = pm_noise(s, 3.1f) * 0.65f + pm_noise(s * 2.7f, 8.4f) * 0.35f, fall = expf(-(Y - 50) / 520), side = 0.55f + 0.45f * x / hw;
++    float rp = 1 - fabsf(2 * pm_noise(X * 0.012f + 1.7f * n, Y * 0.045f) - 1); rp = powf(rp, 7) * expf(-(Y - 50) / 110);
++    float col = floorf(X / 17), hx = pm_hash((int)col, 71), run = 0; if (hx > 0.72f) { float len = 180 + 620 * pm_hash((int)col, 5), mx = (col + 0.5f) * 17 + 3 * sinf(Y * 0.03f + hx * 40); run = expf(-(X - mx) * (X - mx) / 5) * (Y < len ? 0.16f + 0.10f * pm_noise(Y * 0.05f, col) : 0); float q = hypotf(X - mx, (Y - len) * 0.6f); if (q < 5) run += 0.5f * (1 - q / 5); }
++    float l = 0.20f + 0.75f * fall * side * rp_step(ray, 0.30f, 0.80f) + 0.10f * (n - 0.5f), k = 0.50f + 0.50f * (1 - expf(-o / 55));
++    c[0] = 5 + 40 * l + 90 * rp + 70 * run; c[1] = 24 + 96 * l + 130 * rp + 100 * run; c[2] = 27 + 88 * l + 112 * rp + 94 * run; for (int i = 0; i < 3; i++) c[i] = c[i] * k + 5 * (m - 0.5f);
++    if (o < 10) { if (o < 5) { rp_metal(c, 0.45f - 0.25f * up + 0.2f * (m - 0.5f), LIP, CU_LIT, CU_DARK); } else for (int i = 0; i < 3; i++) c[i] *= 0.35f; }
++    return cover;
++}
++static float rp_shape(float x, float y, float hw, float hh) { return ov_rapture() == 2 ? rp_round(x, y, hw, hh, hh * 0.62f) : rp_deco(x, y, hw, hh, hh * 0.17f); }   // a button's, a row's
+ static float rp_thin(float X, float Y, float W, float c[3]) {   // a small panel (the text entry): a thin frame round the same lacquer
+-    float d = -rp_deco(X - W / 2, Y - 500, W / 2 - 1, 499, 9), n = pm_noise(X * 0.011f, Y * 0.013f), m = pm_noise(X * 0.4f, Y * 0.4f);
+-    if (d < 9 || (d > 14 && d < 16.5f)) rp_metal(c, 0.55f + 0.3f * (n - 0.5f) + (Y < 500 ? 0.12f : -0.12f), BR_BASE, BR_LIT, BR_DARK); else if (d < 16.5f) { c[0] = 12; c[1] = 20; c[2] = 17; }
+-    else { c[0] = 11 + 5 * n + 4 * (m - 0.5f); c[1] = 37 + 14 * n + 4 * (m - 0.5f); c[2] = 33 + 12 * n + 4 * (m - 0.5f); }
++    int two = ov_rapture() == 2; float d = two ? -rp_round(X - W / 2, Y - 500, W / 2 - 1, 499, 26) : -rp_deco(X - W / 2, Y - 500, W / 2 - 1, 499, 9), n = pm_noise(X * 0.011f, Y * 0.013f), m = pm_noise(X * 0.4f, Y * 0.4f);
++    if (d < 9 || (d > 14 && d < 16.5f)) rp_metal(c, 0.55f + 0.3f * (n - 0.5f) + (Y < 500 ? 0.12f : -0.12f), two ? CU_BASE : BR_BASE, two ? CU_LIT : BR_LIT, two ? CU_DARK : BR_DARK); else if (d < 16.5f) { c[0] = 12; c[1] = 20; c[2] = 17; }
++    else { c[0] = 11 + 5 * n + 4 * (m - 0.5f); c[1] = 37 + 14 * n + 4 * (m - 0.5f); c[2] = 33 + 12 * n + 4 * (m - 0.5f); if (two) { c[1] += 14; c[2] += 20; } }
+     return pm_clamp(0.5f + d);
+ }
+ static void rp_put(const ov_canvas *cv, int x, int y, const float c[3], float a) { uint8_t q[4]; for (int i = 0; i < 3; i++) q[i] = (uint8_t)(c[i] < 0 ? 0 : c[i] > 255 ? 255 : c[i]); q[3] = 255; cv_blend(cv, x, y, q, a); }
+ 
+ #define RP_EDGE 26   // of rp_card's texels: a corner, drawn at one size whatever the plate's
+ static void rp_card(const ov_canvas *cv, float cx, float cy) {   // the counter's plate: the menu's stepped brass frame round its green lacquer, which lets a little of the game through. Written as it is, not blended
++    int two = ov_rapture() == 2; const float *base = two ? CU_BASE : BR_BASE, *lit = two ? CU_LIT : BR_LIT, *dark = two ? CU_DARK : BR_DARK;
+     for (int y = -BK_CARD; y < BK_CARD; y++) for (int x = -BK_CARD; x < BK_CARD; x++) {
+-        float px = x + 0.5f, py = y + 0.5f, d = -rp_deco(px, py, BK_CARD - 1, BK_CARD - 1, 5), a = pm_clamp(0.5f + d), c[3], in = pm_clamp((d - 10) / 30); int X = (int)cx + x, Y = (int)cy + y;
++        float px = x + 0.5f, py = y + 0.5f, d = two ? -rp_round(px, py, BK_CARD - 1, BK_CARD - 1, 16) : -rp_deco(px, py, BK_CARD - 1, BK_CARD - 1, 5), a = pm_clamp(0.5f + d), c[3], in = pm_clamp((d - 10) / 30); int X = (int)cx + x, Y = (int)cy + y;
+         if (X < 0 || Y < 0 || (uint32_t)X >= cv->w || (uint32_t)Y >= cv->h) continue;
+-        if (d < 5) rp_metal(c, (d < 1.6f ? 0.80f : d < 3.4f ? 0.56f : 0.30f) - 0.16f * py / BK_CARD, BR_BASE, BR_LIT, BR_DARK);
+-        else if (d > 8 && d < 9.6f) rp_metal(c, 0.58f - 0.12f * py / BK_CARD, BR_BASE, BR_LIT, BR_DARK);
+-        else { c[0] = 9 + 5 * in; c[1] = 24 + 16 * in; c[2] = 21 + 14 * in; a *= d < 9.6f ? 1 : 0.86f; }
++        if (d < 5) rp_metal(c, (d < 1.6f ? 0.80f : d < 3.4f ? 0.56f : 0.30f) - 0.16f * py / BK_CARD, base, lit, dark);
++        else if (d > 8 && d < 9.6f) rp_metal(c, 0.58f - 0.12f * py / BK_CARD, base, lit, dark);
++        else { c[0] = 9 + 5 * in; c[1] = (two ? 34 : 24) + 16 * in; c[2] = (two ? 36 : 21) + 14 * in; a *= d < 9.6f ? 1 : 0.86f; }
+         uint8_t *p = cv->px + 4 * ((size_t)(cv->y0 + (uint32_t)Y) * cv->stride + cv->x0 + (uint32_t)X);
+         for (int i = 0; i < 3; i++) p[i] = (uint8_t)(c[i] < 0 ? 0 : c[i] > 255 ? 255 : c[i]);
+         p[3] = (uint8_t)(255 * a + 0.5f);
+diff --git a/nxnative/dm/android/overlay_rapture_menu.h b/nxnative/dm/android/overlay_rapture_menu.h
+index dae7aa8..a07916e 100644
+--- a/nxnative/dm/android/overlay_rapture_menu.h
++++ b/nxnative/dm/android/overlay_rapture_menu.h
+@@ -1,41 +1,45 @@
+ // The Rapture style's buttons, chosen row, arrows, title and menu button (overlay_rapture.h). Included by overlay_columbia.h once its letters are there
+ static void rp_box(const ov_canvas *cv, float U, float x0, float y0, float x1, float y1, int sel, int fill, int red) {   // a button
+-    float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hw = (x1 - x0) / 2, hh = (y1 - y0) / 2, t = fmaxf(1.5f, hh * 0.07f), gl = sel ? 12 * U : 0; static const uint8_t face[4] = {34, 72, 60, 255}; const uint8_t *f = red ? PM_RED : sel ? PM_BAND : face;
++    float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hw = (x1 - x0) / 2, hh = (y1 - y0) / 2, t = fmaxf(1.5f, hh * 0.07f), gl = sel ? 12 * U : 0; static const uint8_t face[2][4] = {{34, 72, 60, 255}, {22, 92, 88, 255}}; int two = ov_rapture() == 2; const uint8_t *f = red ? PM_RED : sel ? PM_BAND : face[two];
+     for (int y = (int)(y0 - gl) - 1; y <= (int)(y1 + gl) + 1; y++) for (int x = (int)(x0 - gl) - 1; x <= (int)(x1 + gl) + 1; x++) {
+-        float px = x + 0.5f - cx, py = y + 0.5f - cy, d = rp_deco(px, py, hw, hh, hh * 0.17f), v = -py / hh;
++        float px = x + 0.5f - cx, py = y + 0.5f - cy, d = rp_shape(px, py, hw, hh), v = -py / hh;
+         if (d > 0 && gl > 0) cv_blend(cv, x, y, PM_BAND, 0.35f * expf(-d / (4.5f * U)) * pm_clamp((gl - d) / (2 * U)));
+         if (d > 0.5f) continue;
+         if (fill || sel || red) { float c[3] = {f[0] + 26 * v, f[1] + 26 * v, f[2] + 22 * v}; rp_put(cv, x, y, c, 0.5f - d); } else { static const uint8_t dim[4] = {0, 0, 0, 90}; cv_blend(cv, x, y, dim, 0.5f - d); }
+-        float e[3]; rp_metal(e, 0.62f + 0.30f * v, BR_BASE, BR_LIT, BR_DARK);
+-        rp_put(cv, x, y, e, fminf(0.5f - d, d + t + 0.5f)); rp_put(cv, x, y, e, 0.6f * fminf(1, 0.9f - fabsf(d + t * 2.6f)));
++        float e[3]; if (two) rp_metal(e, 0.55f + 0.30f * v, CU_BASE, CU_LIT, CU_DARK); else rp_metal(e, 0.62f + 0.30f * v, BR_BASE, BR_LIT, BR_DARK);
++        rp_put(cv, x, y, e, fminf(0.5f - d, d + t + 0.5f)); if (!two) rp_put(cv, x, y, e, 0.6f * fminf(1, 0.9f - fabsf(d + t * 2.6f)));
++        if (two) { float s = px < 0 ? -1 : 1, q = rp_dome(px - s * (hw - hh * 0.55f), py, hh * 0.15f); if (q >= 0) { rp_metal(e, q, CU_BASE, CU_LIT, CU_DARK); rp_put(cv, x, y, e, 1); } }   // a rivet at each end
+     }
+ }
+ static void rp_band(const ov_canvas *cv, float U, float x0, float y0, float x1, float y1) {   // behind the chosen row
+     float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hw = (x1 - x0) / 2, hh = (y1 - y0) / 2; const uint8_t *f = PM_BAND;
+     for (int y = (int)y0 - 1; y <= (int)y1 + 1; y++) for (int x = (int)x0 - 1; x <= (int)x1 + 1; x++) {
+-        float px = x + 0.5f - cx, py = y + 0.5f - cy, d = rp_deco(px, py, hw, hh, hh * 0.17f), v = -py / hh, m = pm_noise(x * 0.012f, y * 0.10f) - 0.5f; if (d > 0.5f) continue;
+-        float c[3] = {f[0] + 24 * v + 18 * m, f[1] + 24 * v + 18 * m, f[2] + 20 * v + 14 * m};
+-        rp_put(cv, x, y, c, 0.5f - d); if (fabsf(d + 5 * U) < 1) { static const float k[3] = {92, 58, 20}; rp_put(cv, x, y, k, 0.7f); } }
++        float px = x + 0.5f - cx, py = y + 0.5f - cy, d = rp_shape(px, py, hw, hh), v = -py / hh, m = pm_noise(x * 0.012f, y * 0.10f) - 0.5f; if (d > 0.5f) continue;
++        float c[3] = {f[0] + 24 * v + 18 * m, f[1] + 24 * v + 18 * m, f[2] + 20 * v + 14 * m}; if (ov_rapture() == 2) { static const float w[3] = {236, 255, 246}; pm_mix(c, w, 0.42f * pm_clamp((v - 0.25f) * 1.2f)); }
++        rp_put(cv, x, y, c, 0.5f - d); if (ov_rapture() == 1 && fabsf(d + 5 * U) < 1) { static const float k[3] = {92, 58, 20}; rp_put(cv, x, y, k, 0.7f); } }
+ }
+-static void rp_arrow(const ov_canvas *cv, float cx, float cy, float s, int dir, const uint8_t c[4]) {   // a head with two bars that shrink behind it
++static void rp_arrow(const ov_canvas *cv, float cx, float cy, float s, int dir, const uint8_t c[4]) {   // a head with two bars that shrink behind it; look 2: a head on three speed lines
+     for (int y = (int)(cy - s) - 1; y <= (int)(cy + s) + 1; y++) for (int x = (int)(cx - 1.5f * s) - 1; x <= (int)(cx + 1.5f * s) + 1; x++) {
+         float u = (x + 0.5f - cx) * dir / s, v = fabsf(y + 0.5f - cy) / s, w = (y + 0.5f - cy) / s, k = fminf(u - 0.25f, (1.35f - u) * 0.66f - v);
+-        k = fmaxf(k, fminf(0.09f - fabsf(u + 0.02f), 0.50f - v)); k = fmaxf(k, fminf(0.07f - fabsf(u + 0.40f), 0.32f - v));
++        if (ov_rapture() == 1) { k = fmaxf(k, fminf(0.09f - fabsf(u + 0.02f), 0.50f - v)); k = fmaxf(k, fminf(0.07f - fabsf(u + 0.40f), 0.32f - v)); }
++        else for (int i = -1; i <= 1; i++) k = fmaxf(k, fminf(0.065f - fabsf(w - i * 0.32f), fminf(u + 1.30f - 0.32f * abs(i) - (i > 0 ? 0.18f : 0), 0.16f - u)));
+         cv_blend(cv, x, y, c, k * s + 0.5f); }
+ }
+-static void rp_mark(const ov_canvas *cv, float cx, float cy, float r, const uint8_t c[4]) {   // the chosen row's mark: a deco lozenge
++static void rp_mark(const ov_canvas *cv, float cx, float cy, float r, const uint8_t c[4]) {   // the chosen row's mark: a deco lozenge, or a bubble
+     for (int y = (int)(cy - r) - 1; y <= (int)(cy + r) + 1; y++) for (int x = (int)(cx - r) - 1; x <= (int)(cx + r) + 1; x++) {
+-        float a = fabsf(x + 0.5f - cx), b = fabsf(y + 0.5f - cy), d = a * 1.5f + b, k = fmaxf(fminf(r - d, d - r * 0.72f), r * 0.45f - d);
++        float a = fabsf(x + 0.5f - cx), b = fabsf(y + 0.5f - cy), d = a * 1.5f + b, k = fmaxf(fminf(r - d, d - r * 0.72f), r * 0.45f - d); if (ov_rapture() == 2) { float q = hypotf(a, b); k = fmaxf(fminf(r * 0.82f - q, q - r * 0.58f), r * 0.17f - hypotf(x + 0.5f - cx + r * 0.22f, y + 0.5f - cy + r * 0.22f)); }
+         cv_blend(cv, x, y, c, k + 0.5f); }
+ }
+ static void rp_title(const ov_canvas *cv, float U, float x0, float x1, float cy, const char *s, float cap) {   // lit letters
+-    static const uint8_t lamp[4] = {255, 214, 122, 255}, sh[4] = {0, 0, 0, 150}; float q = bk_fit(s, cap, (x1 - x0) * 0.94f), w = bk_text_w(s, q), cx = (x0 + x1) / 2, a = cx - w / 2;
++    static const uint8_t lamp[4] = {255, 214, 122, 255}, sh[4] = {0, 0, 0, 150}; int two = ov_rapture() == 2; float q = bk_fit(s, cap, (x1 - x0) * (two ? 0.74f : 0.94f)), w = bk_text_w(s, q), cx = (x0 + x1) / 2, a = cx - w / 2;
+     for (int y = (int)(cy - 60 * U); y <= (int)(cy + 60 * U); y++) for (int x = (int)(a - 70 * U); x <= (int)(a + w + 70 * U); x++) { float d = pm_box_sd(x - cx, y - cy, w / 2, q * 0.35f) / U; cv_blend(cv, x, y, lamp, 0.17f * expf(-(d > 0 ? d : 0) / 17) * pm_clamp((60 - fabsf(y - cy) / U) / 20)); }
+-    pm_text(cv, a + 2 * U, cy + 3 * U, s, q, sh); pm_text(cv, a, cy, s, q, PM_INK);
++    pm_text(cv, a + 2 * U, cy + 3 * U, s, q, sh); pm_text(cv, a, cy, s, q, two ? lamp : PM_INK);
++    if (two) for (int i = 0; i < 4; i++) {   // the station sign's speed lines on both sides
++        float y = cy + (i - 1.5f) * q * 0.31f, off = i * 20 * U, len = (150 - 8 * abs(i - 1)) * U, g = 34 * U, l = a - g + off * 0.4f - 20 * U, e = a + w + g - off * 0.4f + 20 * U; pm_rect(cv, fmaxf(x0, l - len), y - 1.8f * U, l, y + 1.8f * U, lamp); pm_rect(cv, e, y - 1.8f * U, fminf(x1, e + len), y + 1.8f * U, lamp); }
+ }
+ static void rp_icon(const ov_canvas *cv, const float b[4]) {   // the menu button: a small sign, three brass lines on lacquer
+-    float w = b[2], h = b[3], t = fmaxf(2, h * 0.13f); static const uint8_t face[4] = {17, 46, 40, 255};
++    float w = b[2], h = b[3], t = fmaxf(2, h * 0.13f); static const uint8_t faces[2][4] = {{17, 46, 40, 255}, {16, 66, 64, 255}}; int two = ov_rapture() == 2; const uint8_t *face = faces[two];
+     for (int y = (int)(b[1] - h) - 1; y <= (int)(b[1] + h) + 1; y++) for (int x = (int)(b[0] - w) - 1; x <= (int)(b[0] + w) + 1; x++) {
+-        float d = rp_deco(x + 0.5f - b[0], y + 0.5f - b[1], w, h, h * 0.17f), e[3]; rp_metal(e, 0.62f - 0.30f * (y + 0.5f - b[1]) / h, BR_BASE, BR_LIT, BR_DARK); rp_put(cv, x, y, e, 0.5f - d); cv_blend(cv, x, y, face, 0.5f - d - t); }
++        float d = rp_shape(x + 0.5f - b[0], y + 0.5f - b[1], w, h), e[3], k = 0.62f - 0.30f * (y + 0.5f - b[1]) / h; if (two) rp_metal(e, k, CU_BASE, CU_LIT, CU_DARK); else rp_metal(e, k, BR_BASE, BR_LIT, BR_DARK); rp_put(cv, x, y, e, 0.5f - d); cv_blend(cv, x, y, face, 0.5f - d - t); }
+     for (int k = -1; k <= 1; k++) pm_rect(cv, b[0] - h * 0.62f, b[1] + k * h * 0.30f - h * 0.055f, b[0] + h * 0.62f, b[1] + k * h * 0.30f + h * 0.055f, PM_INK);
+ }
+diff --git a/nxnative/dm/android/ui_font_josefin.h b/nxnative/dm/android/ui_font_josefin.h
+new file mode 100644
+index 0000000..5f4e926
+--- /dev/null
++++ b/nxnative/dm/android/ui_font_josefin.h
+@@ -0,0 +1,566 @@
++// Made by dm/tools/make_smooth_font.py from Josefin Sans (dm/third_party/josefinsans, OFL 1.1): do not edit.
++static const unsigned char UI_FONT_JOSEFIN[22520] = {
++0,1,0,0,0,15,0,128,0,3,0,112,71,68,69,70,6,250,6,254,0,0,65,20,0,0,0,166,71,80,79,83,5,142,37,37,0,0,65,188,
++0,0,21,204,71,83,85,66,184,250,184,244,0,0,87,136,0,0,0,42,79,83,47,50,95,18,252,44,0,0,1,120,0,0,0,96,83,84,65,84,
++229,131,204,45,0,0,87,180,0,0,0,68,99,109,97,112,136,143,104,52,0,0,5,28,0,0,1,218,103,97,115,112,0,0,0,16,0,0,65,12,
++0,0,0,8,103,108,121,102,71,234,190,193,0,0,8,156,0,0,53,52,104,101,97,100,30,22,250,235,0,0,0,252,0,0,0,54,104,104,101,97,
++6,174,2,78,0,0,1,52,0,0,0,36,104,109,116,120,177,158,40,219,0,0,1,216,0,0,3,68,108,111,99,97,221,38,234,248,0,0,6,248,
++0,0,1,164,109,97,120,112,0,222,0,165,0,0,1,88,0,0,0,32,110,97,109,101,82,194,95,10,0,0,61,208,0,0,3,28,112,111,115,116,
++255,159,0,50,0,0,64,236,0,0,0,32,0,1,0,0,0,2,0,66,82,57,31,40,95,15,60,245,0,3,3,232,0,0,0,0,211,230,24,80,
++0,0,0,0,231,91,158,142,255,214,255,19,3,231,3,213,0,0,0,6,0,2,0,0,0,0,0,0,0,1,0,0,2,238,255,6,0,0,4,17,
++255,214,254,101,3,231,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,209,0,1,0,0,0,209,0,94,0,5,0,69,0,4,0,1,
++0,0,0,0,0,0,0,0,0,0,0,0,0,3,0,1,0,4,2,79,2,88,0,5,0,0,2,138,2,88,0,0,0,75,2,138,2,88,0,0,
++1,94,0,50,0,227,0,0,0,0,0,0,0,0,0,0,0,0,128,0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,78,79,78,69,0,192,
++0,32,32,38,2,238,255,6,0,0,4,218,1,68,0,0,0,1,0,0,0,0,1,122,2,190,0,0,0,32,0,3,1,44,0,0,2,187,0,24,
++2,187,0,24,2,187,0,24,2,187,0,24,2,187,0,24,2,187,0,24,2,187,0,24,3,189,0,10,2,118,0,100,2,183,0,55,2,183,0,55,
++2,248,0,100,2,248,0,19,2,146,0,100,2,146,0,100,2,146,0,100,2,146,0,100,2,146,0,100,2,81,0,100,2,244,0,55,3,24,0,100,
++1,61,0,100,1,61,0,100,1,61,255,233,1,61,255,254,1,61,255,250,1,123,0,4,2,177,0,100,2,118,0,100,3,167,0,100,3,76,0,100,
++3,76,0,100,3,87,0,55,3,87,0,55,3,87,0,55,3,87,0,55,3,87,0,55,3,90,0,55,3,87,0,55,2,99,0,100,2,99,0,100,
++3,122,0,55,2,158,0,100,2,70,0,42,2,71,0,48,2,229,0,89,2,229,0,89,2,229,0,89,2,229,0,89,2,229,0,89,2,214,0,37,
++3,246,0,37,2,181,0,30,2,192,0,23,2,192,0,23,2,204,0,48,2,85,0,42,2,85,0,42,2,85,0,42,2,85,0,42,2,85,0,42,
++2,85,0,42,2,85,0,42,3,60,0,42,2,93,0,77,1,209,0,42,1,209,0,42,2,93,0,42,2,43,0,42,2,21,0,42,2,21,0,42,
++2,21,0,42,2,21,0,42,2,21,0,42,1,146,0,42,2,100,0,42,2,57,0,77,1,10,0,72,1,10,0,77,1,10,0,57,1,10,255,214,
++1,10,255,233,1,10,255,233,1,18,0,27,1,18,0,27,2,5,0,77,1,10,0,77,3,72,0,77,2,57,0,77,2,57,0,77,2,43,0,42,
++2,43,0,42,2,43,0,42,2,43,0,42,2,43,0,42,2,19,0,42,2,43,0,42,2,93,0,77,2,89,0,77,2,93,0,42,1,134,0,77,
++1,167,0,40,2,99,0,42,1,117,0,45,2,49,0,77,2,49,0,77,2,49,0,77,2,49,0,77,2,49,0,77,1,254,0,15,2,166,0,15,
++1,234,0,15,1,254,0,15,1,254,0,15,1,254,0,15,1,231,0,25,1,139,0,30,1,119,0,30,2,113,0,35,1,79,0,52,2,48,0,38,
++2,13,0,48,2,30,0,12,2,9,0,55,2,39,0,35,1,239,0,35,2,15,0,23,2,29,0,35,1,19,0,37,1,149,0,59,1,128,0,49,
++1,139,0,33,2,62,0,9,3,129,0,39,3,63,0,39,3,88,0,50,1,79,0,28,1,150,255,252,0,172,0,26,0,178,0,26,0,204,255,253,
++2,21,0,26,0,202,0,33,0,203,0,33,2,68,0,24,0,170,0,26,1,205,0,15,1,187,0,27,1,94,0,64,0,169,0,37,0,204,255,238,
++1,143,0,17,2,97,0,102,1,116,0,34,1,127,0,58,1,111,0,100,1,111,0,48,1,149,0,91,1,150,0,64,2,199,0,101,2,5,0,102,
++1,49,0,54,2,88,0,54,2,95,0,38,2,95,0,88,1,52,0,27,1,52,0,29,0,186,0,24,0,190,0,29,1,64,0,0,1,64,0,0,
++1,209,0,42,1,249,0,94,2,55,0,42,2,136,0,64,2,192,0,23,2,40,0,88,2,10,0,102,1,252,0,69,2,207,0,102,2,64,0,88,
++2,71,0,49,2,21,0,88,1,180,0,25,1,231,0,61,2,49,0,77,3,24,0,52,4,17,0,42,2,219,0,52,2,57,0,39,2,62,0,50,
++3,92,0,70,2,6,0,28,1,30,0,31,1,31,0,90,0,218,0,62,1,221,0,114,0,0,0,66,0,0,0,37,0,0,0,77,1,36,0,44,
++1,134,0,69,1,159,0,30,1,170,0,57,0,226,0,48,1,35,0,20,1,109,0,58,1,63,0,55,0,0,0,2,0,0,0,3,0,0,0,20,
++0,3,0,1,0,0,0,20,0,4,1,198,0,0,0,18,0,16,0,3,0,2,0,47,0,57,0,126,0,255,32,20,32,25,32,29,32,38,255,255,
++0,0,0,32,0,48,0,58,0,160,32,19,32,24,32,28,32,38,255,255,0,0,0,71,0,0,0,0,0,0,224,144,224,138,224,104,0,1,0,18,
++0,0,0,46,0,182,1,116,0,0,0,0,0,0,0,0,0,170,0,143,0,149,0,145,0,174,0,187,0,189,0,150,0,158,0,159,0,137,0,177,
++0,141,0,162,0,146,0,152,0,140,0,151,0,182,0,180,0,181,0,147,0,188,0,1,0,9,0,10,0,12,0,14,0,19,0,20,0,21,0,22,
++0,27,0,28,0,29,0,30,0,31,0,33,0,40,0,42,0,43,0,44,0,45,0,46,0,51,0,52,0,53,0,54,0,56,0,156,0,138,0,157,
++0,197,0,153,0,206,0,57,0,65,0,66,0,68,0,70,0,75,0,76,0,77,0,78,0,84,0,86,0,87,0,88,0,89,0,91,0,98,0,100,
++0,101,0,102,0,104,0,105,0,110,0,111,0,112,0,113,0,116,0,154,0,195,0,155,0,184,0,171,0,144,0,172,0,175,0,173,0,176,0,196,
++0,191,0,204,0,192,0,117,0,164,0,185,0,163,0,193,0,207,0,194,0,183,0,130,0,131,0,201,0,186,0,190,0,139,0,202,0,129,0,118,
++0,165,0,135,0,134,0,136,0,148,0,5,0,2,0,3,0,7,0,4,0,6,0,8,0,11,0,18,0,15,0,16,0,17,0,26,0,23,0,24,
++0,25,0,13,0,32,0,37,0,34,0,35,0,39,0,36,0,178,0,38,0,50,0,47,0,48,0,49,0,55,0,41,0,103,0,61,0,58,0,59,
++0,63,0,60,0,62,0,64,0,67,0,74,0,71,0,72,0,73,0,83,0,80,0,81,0,82,0,69,0,90,0,95,0,92,0,93,0,97,0,94,
++0,179,0,96,0,109,0,106,0,107,0,108,0,114,0,99,0,115,0,161,0,160,0,0,0,0,0,0,0,28,0,40,0,52,0,64,0,76,0,88,
++0,99,0,141,0,202,0,254,1,10,1,49,1,60,1,83,1,95,1,107,1,119,1,131,1,152,1,210,1,235,1,248,2,4,2,16,2,28,2,40,
++2,63,2,93,2,109,2,142,2,169,2,181,2,239,2,251,3,7,3,19,3,31,3,99,3,111,3,153,3,197,4,6,4,57,4,129,4,147,4,183,
++4,195,4,207,4,219,4,231,4,252,5,28,5,58,5,82,5,94,5,135,5,195,5,207,5,218,5,229,5,241,5,253,6,8,6,128,6,186,6,233,
++6,244,7,46,7,121,7,174,7,186,7,197,7,208,7,219,7,255,8,78,8,114,8,125,8,138,8,149,8,160,8,171,8,182,8,193,8,214,8,241,
++8,254,9,60,9,97,9,108,9,157,9,169,9,180,9,191,9,202,10,6,10,17,10,76,10,137,10,195,10,223,11,35,11,110,11,131,11,168,11,180,
++11,191,11,202,11,213,11,234,12,9,12,36,12,58,12,70,12,81,12,113,12,170,12,220,13,19,13,34,13,91,13,148,13,176,13,230,14,39,14,58,
++14,146,14,209,14,224,15,12,15,66,15,91,15,107,15,122,15,166,15,182,16,0,16,20,16,29,16,69,16,88,16,143,16,171,16,199,17,42,17,65,
++17,134,17,204,17,228,17,244,18,24,18,45,18,58,18,121,18,185,18,202,18,219,18,252,19,30,19,43,19,56,19,68,19,76,19,134,19,193,19,205,
++19,216,19,237,20,4,20,4,20,4,20,57,20,142,20,226,21,38,21,75,21,95,21,145,21,191,21,210,21,228,21,246,22,17,22,67,22,82,22,125,
++22,216,23,90,23,176,23,204,24,67,24,163,24,245,25,35,25,48,25,66,25,97,25,144,25,157,25,205,25,218,26,11,26,30,26,69,26,91,26,104,
++26,116,26,154,0,2,0,24,0,0,2,163,2,246,0,7,0,11,0,0,115,1,51,1,35,3,55,1,19,51,23,33,24,1,66,7,1,66,134,226,
++83,254,252,88,249,40,254,188,2,246,253,10,2,64,56,253,136,1,15,100,255,255,0,24,0,0,2,163,3,156,6,38,0,1,0,0,0,7,0,201,
++1,12,1,47,255,255,0,24,0,0,2,163,3,213,6,38,0,1,0,0,0,7,0,203,0,138,1,55,255,255,0,24,0,0,2,163,3,147,6,38,
++0,1,0,0,0,7,0,204,0,131,1,65,255,255,0,24,0,0,2,163,3,161,6,38,0,1,0,0,0,7,0,206,0,164,1,52,255,255,0,24,
++0,0,2,163,3,213,6,38,0,1,0,0,0,7,0,208,0,196,1,85,255,255,0,24,0,0,2,163,3,202,6,38,0,1,0,0,0,6,0,200,
++108,71,0,3,0,10,0,0,3,128,2,216,0,11,0,18,0,22,0,0,65,33,21,33,21,51,21,35,21,33,21,33,19,6,6,21,1,35,1,3,
++51,21,33,1,225,1,145,254,227,245,245,1,43,254,97,14,2,8,254,171,134,1,215,234,249,254,228,2,216,112,196,112,196,112,2,83,10,26,2,253,
++211,2,216,254,48,92,0,3,0,100,0,0,2,62,2,216,0,19,0,28,0,39,0,0,65,50,22,21,20,6,6,7,39,30,2,21,20,14,2,35,
++35,17,19,50,54,53,52,38,35,35,21,19,50,54,54,53,52,38,38,35,35,21,1,43,111,129,58,101,68,18,81,126,73,41,70,88,48,227,217,53,
++49,62,53,87,105,37,60,36,42,64,35,97,2,216,90,93,62,87,47,2,62,1,49,89,61,57,79,50,23,2,216,254,202,61,41,50,46,198,254,202,
++21,45,34,38,42,18,198,0,0,1,0,55,255,247,2,128,2,224,0,34,0,0,101,14,2,39,46,3,53,52,62,2,51,50,22,23,7,38,38,35,
++34,14,2,21,20,30,2,51,50,54,55,2,128,16,63,87,53,85,136,94,51,52,96,132,78,69,109,37,46,28,84,53,48,88,66,39,35,65,91,57,
++56,85,26,57,11,32,23,1,1,59,101,131,74,83,138,101,56,37,23,109,19,38,39,71,94,55,57,96,69,39,35,22,255,255,0,55,255,23,2,128,
++2,224,6,38,0,10,0,0,0,7,0,202,0,217,0,0,0,2,0,100,0,0,2,193,2,216,0,12,0,25,0,0,115,17,51,50,30,2,21,20,
++14,2,35,39,51,50,62,2,53,52,46,2,35,35,100,207,108,153,94,43,58,101,131,73,125,104,58,96,71,39,45,73,86,42,122,2,216,66,108,133,
++67,82,130,93,49,112,33,63,94,60,68,97,61,29,255,255,0,19,0,0,2,193,2,216,6,38,0,12,0,0,0,6,0,199,238,21,0,1,0,100,
++0,0,2,85,2,216,0,11,0,0,83,33,21,33,21,33,21,33,21,33,21,33,100,1,227,254,146,1,70,254,186,1,124,254,15,2,216,112,194,112,
++198,112,255,255,0,100,0,0,2,85,3,140,6,38,0,14,0,0,0,7,0,201,1,1,1,31,255,255,0,100,0,0,2,85,3,198,6,38,0,14,
++0,0,0,7,0,203,0,127,1,40,255,255,0,100,0,0,2,85,3,131,6,38,0,14,0,0,0,7,0,204,0,121,1,49,255,255,0,100,0,0,
++2,85,3,146,6,38,0,14,0,0,0,7,0,206,0,154,1,37,0,1,0,100,0,0,2,30,2,216,0,9,0,0,83,33,21,33,21,33,21,33,
++17,35,100,1,186,254,187,1,27,254,229,117,2,216,112,205,111,254,212,0,0,1,0,55,255,248,2,167,2,224,0,40,0,0,101,14,3,35,34,46,
++2,53,52,62,2,51,50,22,23,7,46,2,35,34,14,2,21,20,30,2,51,50,54,55,53,35,53,51,2,167,14,55,68,72,32,88,141,100,54,60,
++104,135,75,66,113,40,38,19,60,62,25,63,99,70,37,39,70,98,59,34,64,23,137,254,67,14,26,22,13,54,95,130,76,95,145,99,50,30,23,108,
++11,21,12,35,68,97,62,56,92,66,35,12,13,121,112,0,0,1,0,100,0,0,2,179,2,216,0,11,0,0,65,17,35,17,33,17,35,17,51,17,
++33,17,2,179,116,254,154,117,117,1,102,2,216,253,40,1,54,254,202,2,216,254,205,1,51,0,0,1,0,100,0,0,0,217,2,216,0,3,0,0,
++83,51,17,35,100,117,117,2,216,253,40,0,255,255,0,100,0,0,1,70,3,140,6,38,0,22,0,0,0,7,0,201,0,77,1,31,255,255,255,233,
++0,0,1,71,3,198,6,38,0,22,0,0,0,7,0,203,255,203,1,40,255,255,255,254,0,0,1,54,3,131,6,38,0,22,0,0,0,7,0,204,
++255,197,1,49,255,255,255,250,0,0,0,217,3,146,6,38,0,22,0,0,0,7,0,206,255,230,1,37,0,1,0,4,255,105,1,23,2,216,0,11,
++0,0,101,20,6,6,7,49,53,54,54,53,17,51,1,23,71,124,80,69,89,117,141,91,129,69,3,113,4,85,93,2,72,0,0,1,0,100,0,0,
++2,154,2,216,0,13,0,0,83,7,55,1,51,1,1,35,3,7,17,35,17,51,218,3,16,1,18,150,254,211,1,56,148,249,51,118,118,1,193,37,
++23,1,37,254,194,254,102,1,80,50,254,226,2,216,0,1,0,100,0,0,2,63,2,216,0,5,0,0,83,51,17,33,21,33,100,117,1,102,254,37,
++2,216,253,152,112,0,0,1,0,100,0,0,3,67,2,242,0,15,0,0,115,17,51,1,39,1,51,17,35,17,23,1,35,1,55,17,100,1,1,136,
++50,1,134,2,116,8,254,248,2,254,244,20,2,242,253,213,11,2,32,253,14,1,235,59,254,139,1,117,54,254,26,0,0,1,0,100,255,230,2,231,
++2,241,0,11,0,0,69,1,23,19,35,17,51,1,39,3,51,17,2,228,253,209,34,3,118,6,2,38,27,2,116,26,2,30,14,254,10,2,241,253,
++226,8,1,253,253,14,255,255,0,100,255,230,2,231,3,171,6,38,0,31,0,0,0,7,0,200,0,166,0,40,0,2,0,55,255,248,3,32,2,224,
++0,19,0,39,0,0,83,52,62,2,51,50,30,2,21,20,14,2,35,34,46,2,55,20,30,2,51,50,62,2,53,52,46,2,35,34,14,2,55,58,
++102,135,77,76,135,103,59,59,103,135,76,78,134,102,58,120,39,70,92,54,52,91,68,39,40,68,92,53,53,92,69,38,1,107,76,134,104,59,59,104,
++134,76,77,135,102,57,57,101,135,78,54,94,71,40,40,71,94,54,55,94,72,40,40,72,95,0,255,255,0,55,255,248,3,32,3,132,6,38,0,33,
++0,0,0,7,0,201,1,90,1,23,255,255,0,55,255,248,3,32,3,190,6,38,0,33,0,0,0,7,0,203,0,216,1,32,255,255,0,55,255,248,
++3,32,3,123,6,38,0,33,0,0,0,7,0,204,0,209,1,41,255,255,0,55,255,248,3,32,3,138,6,38,0,33,0,0,0,7,0,206,0,242,
++1,29,0,3,0,55,255,238,3,32,2,237,0,3,0,23,0,43,0,0,65,1,39,1,1,52,62,2,51,50,30,2,21,20,14,2,35,34,46,2,
++55,20,30,2,51,50,62,2,53,52,46,2,35,34,14,2,2,248,253,168,74,2,90,253,135,58,102,135,77,76,135,103,59,59,103,135,76,78,134,102,
++58,120,39,70,92,54,52,91,68,39,40,68,92,53,53,92,69,38,2,170,253,68,67,2,188,254,126,76,134,104,59,59,104,134,76,77,135,102,57,57,
++101,135,78,54,94,71,40,40,71,94,54,55,94,72,40,40,72,95,255,255,0,55,255,248,3,32,3,178,6,38,0,33,0,0,0,7,0,200,0,186,
++0,47,0,2,0,100,0,0,2,58,2,216,0,13,0,26,0,0,65,50,22,22,21,20,14,2,35,35,21,35,17,19,50,62,2,53,52,46,2,35,
++35,21,1,50,83,118,63,27,57,95,69,105,117,222,38,52,29,13,12,28,50,39,108,2,216,56,104,74,43,86,70,42,253,2,216,254,149,26,40,44,
++17,17,43,39,25,251,0,2,0,100,0,0,2,58,2,212,0,16,0,28,0,0,65,50,30,2,21,20,14,2,35,35,21,35,17,51,21,19,50,62,
++2,53,52,38,38,35,35,21,1,72,60,91,60,31,25,54,92,69,110,120,120,98,36,49,32,15,26,57,48,99,2,86,31,60,87,56,43,86,70,42,
++123,2,212,126,254,149,22,37,45,23,30,57,37,251,0,3,0,55,255,248,3,66,2,224,0,3,0,23,0,43,0,0,101,51,21,33,1,52,62,2,
++51,50,30,2,21,20,14,2,35,34,46,2,55,20,30,2,51,50,62,2,53,52,46,2,35,34,14,2,2,82,240,254,119,254,126,58,102,135,77,76,
++135,103,59,59,103,135,76,78,134,102,58,120,39,70,92,54,52,91,68,39,40,68,92,53,53,92,69,38,113,113,1,107,76,134,104,59,59,104,134,76,
++77,135,102,57,57,101,135,78,53,94,71,40,40,70,94,54,53,94,71,40,40,72,94,0,0,3,0,100,0,0,2,121,2,216,0,14,0,27,0,31,
++0,0,65,50,30,2,21,20,14,2,35,35,21,35,17,19,50,62,2,53,52,46,2,35,35,21,23,19,35,3,1,49,60,100,70,39,26,59,96,71,
++105,117,221,39,52,29,13,12,29,50,38,108,230,186,135,190,2,216,31,60,87,56,43,86,69,43,253,2,216,254,149,25,38,43,19,18,43,39,26,251,
++69,254,216,1,37,0,0,1,0,42,255,248,2,16,2,220,0,48,0,0,65,38,38,35,34,6,21,20,22,22,23,30,3,21,20,6,6,35,34,38,
++38,39,55,30,2,51,50,54,54,53,52,38,38,39,46,3,53,52,54,54,55,50,22,23,1,226,39,88,40,54,63,43,69,38,33,65,52,30,57,108,
++77,46,87,78,33,52,24,62,66,29,31,61,41,35,58,34,34,70,61,38,56,99,65,77,109,42,2,68,20,29,48,42,30,45,33,15,12,33,48,71,
++52,57,95,56,20,35,22,91,18,30,18,21,46,38,31,44,33,13,13,32,47,68,50,60,88,52,2,37,26,0,0,1,0,48,0,0,2,23,2,216,
++0,7,0,0,83,33,21,35,17,35,17,35,48,1,231,188,116,183,2,216,112,253,152,2,104,0,0,1,0,89,255,248,2,141,2,216,0,22,0,0,
++83,20,22,22,51,50,54,54,53,17,51,17,20,6,6,35,49,34,38,38,53,17,51,205,45,74,46,48,76,44,115,76,128,79,78,128,75,116,1,6,
++43,72,42,42,72,43,1,210,254,43,79,121,67,67,121,79,1,213,255,255,0,89,255,248,2,141,3,140,6,38,0,46,0,0,0,7,0,201,1,33,
++1,31,255,255,0,89,255,248,2,141,3,198,6,38,0,46,0,0,0,7,0,203,0,159,1,40,255,255,0,89,255,248,2,141,3,131,6,38,0,46,
++0,0,0,7,0,204,0,152,1,49,255,255,0,89,255,248,2,141,3,146,6,38,0,46,0,0,0,7,0,206,0,185,1,37,0,1,0,37,255,222,
++2,177,2,216,0,6,0,0,83,19,39,19,51,1,1,176,229,67,214,137,254,186,254,186,2,216,253,198,13,2,45,253,6,2,250,0,0,2,0,37,
++255,222,3,209,2,212,0,6,0,13,0,0,83,51,19,39,19,23,3,19,51,19,39,19,51,1,37,136,180,19,140,54,200,65,116,200,23,166,125,254,
++228,2,212,253,252,8,1,103,159,254,62,2,246,254,7,4,1,245,253,12,0,3,0,30,0,0,2,151,2,216,0,3,0,7,0,11,0,0,83,51,
++1,35,33,1,23,3,19,19,51,3,40,148,1,219,150,254,29,1,0,55,167,173,166,141,246,2,216,253,40,1,145,115,254,226,1,187,1,29,254,128,
++0,1,0,23,0,0,2,169,2,216,0,9,0,0,101,1,51,19,7,19,51,1,21,35,1,36,254,243,143,205,35,202,143,254,239,116,236,1,236,254,
++120,2,1,138,254,20,236,0,255,255,0,23,0,0,2,169,3,139,6,38,0,54,0,0,0,7,0,201,1,30,1,30,0,1,0,48,0,0,2,151,
++2,253,0,26,0,0,115,62,7,55,23,33,34,38,38,53,53,51,21,20,22,51,33,1,39,33,21,48,7,41,59,69,74,70,59,40,7,14,254,206,
++20,41,27,108,14,17,1,168,254,94,7,1,175,10,61,90,108,113,107,89,61,9,32,16,30,20,83,14,19,4,253,138,14,112,0,2,0,42,255,245,
++2,8,1,186,0,22,0,39,0,0,87,34,38,38,53,52,54,54,51,50,22,23,7,55,51,17,35,53,23,14,3,39,50,54,54,55,53,46,2,35,
++34,6,6,21,20,22,22,254,59,97,56,59,97,57,61,75,21,6,11,103,112,11,3,25,42,57,7,31,50,34,8,8,36,51,31,35,57,35,36,60,
++11,50,99,73,72,103,56,49,32,16,78,254,89,103,27,6,27,32,22,92,22,40,28,92,26,39,22,34,60,39,38,62,36,0,255,255,0,42,255,245,
++2,8,2,120,6,38,0,57,0,0,0,7,0,201,0,193,0,11,255,255,0,42,255,245,2,8,2,167,6,38,0,57,0,0,0,6,0,203,108,9,
++255,255,0,42,255,245,2,8,2,98,6,38,0,57,0,0,0,6,0,204,100,16,255,255,0,42,255,245,2,8,2,125,6,38,0,57,0,0,0,7,
++0,206,0,136,0,16,255,255,0,42,255,245,2,8,2,150,6,38,0,57,0,0,0,7,0,208,0,147,0,22,255,255,0,42,255,245,2,8,2,110,
++6,38,0,57,0,0,0,6,0,198,85,16,0,3,0,42,255,245,3,27,1,186,0,32,0,50,0,83,0,0,87,34,38,38,53,52,54,54,51,50,
++22,23,7,38,38,35,34,6,6,21,20,22,51,50,54,54,55,53,51,21,14,2,55,53,52,38,38,35,34,6,7,39,54,54,51,50,22,22,21,21,
++19,34,38,38,53,52,54,54,51,50,22,23,5,39,37,7,38,38,35,34,6,6,21,20,22,22,51,50,54,55,23,6,6,208,57,74,35,50,82,45,
++46,88,23,18,30,47,36,22,37,21,39,35,19,41,36,11,45,20,59,68,93,33,42,16,39,62,20,56,32,95,66,52,83,48,129,75,105,57,64,109,
++66,87,113,19,254,171,26,1,11,24,10,50,44,35,54,31,34,58,37,26,48,21,51,33,79,11,34,61,37,42,58,32,28,20,65,21,18,11,24,20,
++26,31,13,23,14,53,102,27,35,17,220,54,35,38,13,39,25,71,34,51,33,65,50,26,254,234,58,102,66,63,103,61,101,92,115,63,95,13,30,45,
++34,59,40,42,61,33,18,15,83,21,25,0,0,2,0,77,255,245,2,51,3,12,0,20,0,37,0,0,69,34,38,39,55,21,35,17,51,17,39,54,
++54,51,50,22,22,21,20,6,6,39,50,54,54,53,52,38,38,35,34,6,6,7,21,30,2,1,88,57,82,27,11,112,111,1,25,90,56,57,93,55,
++60,101,82,36,59,35,35,59,36,32,53,37,9,10,36,52,11,45,35,29,98,3,12,254,68,39,30,37,54,99,70,71,104,55,95,35,62,39,38,60,
++36,23,39,27,93,26,40,22,0,1,0,42,255,245,1,174,1,178,0,29,0,0,101,6,6,35,34,38,38,53,52,54,54,51,50,22,23,7,38,38,
++35,34,6,6,21,20,22,22,51,50,54,55,1,171,28,81,41,70,106,59,63,103,57,54,82,29,55,16,51,33,33,56,32,34,59,39,26,42,17,39,
++23,27,55,99,69,69,100,53,29,25,73,13,23,34,59,38,36,60,35,15,13,0,255,255,0,42,255,24,1,174,1,178,6,38,0,66,0,0,0,6,
++0,202,47,1,0,2,0,42,255,245,2,16,3,12,0,20,0,37,0,0,87,34,38,38,53,52,54,54,51,50,22,23,7,17,51,17,35,53,23,6,
++6,39,50,54,54,55,53,46,2,35,34,6,6,21,20,22,22,250,59,95,54,58,101,63,46,84,25,2,111,112,11,32,88,22,34,51,37,9,8,37,
++54,32,35,59,36,36,60,11,56,104,69,71,100,53,35,33,38,1,188,252,244,96,28,34,45,95,22,41,28,90,26,40,23,35,60,39,38,62,36,0,
++0,3,0,42,255,245,2,1,3,7,0,29,0,45,0,49,0,0,69,34,38,38,53,52,54,54,51,50,30,2,23,39,46,3,39,55,30,3,21,20,
++14,2,39,50,54,54,53,52,38,38,35,34,6,6,21,20,22,22,19,7,39,55,1,12,63,103,60,56,95,58,44,68,49,27,2,41,2,35,65,91,
++57,82,60,103,76,42,32,62,91,51,37,55,31,31,55,37,35,55,32,32,56,209,253,37,253,11,55,102,70,64,103,59,38,61,72,35,18,77,126,105,
++94,46,73,40,116,139,151,73,50,95,77,45,92,36,61,37,38,61,36,37,60,38,37,61,36,2,79,157,74,156,0,1,0,42,255,245,1,244,1,186,
++0,32,0,0,69,34,38,38,53,52,54,54,51,50,22,23,5,39,37,7,38,38,35,34,6,6,21,20,22,22,51,50,54,55,23,6,6,1,23,75,
++106,56,64,109,66,87,113,19,254,171,26,1,11,24,10,50,44,35,54,31,34,58,37,26,47,22,51,33,79,11,58,102,66,63,103,61,101,92,115,63,
++95,13,30,45,34,59,40,42,61,33,18,15,83,21,25,0,255,255,0,42,255,245,1,244,2,121,6,38,0,70,0,0,0,7,0,201,0,155,0,12,
++255,255,0,42,255,245,1,244,2,168,6,38,0,70,0,0,0,6,0,203,71,10,255,255,0,42,255,245,1,244,2,98,6,38,0,70,0,0,0,6,
++0,204,62,16,255,255,0,42,255,245,1,244,2,125,6,38,0,70,0,0,0,6,0,206,99,16,0,1,0,42,0,0,1,136,3,11,0,23,0,0,
++115,17,35,53,51,53,52,54,51,50,22,23,7,38,38,35,34,6,21,21,51,21,35,17,114,72,72,89,85,24,58,22,47,10,24,11,34,40,132,132,
++1,69,99,166,88,101,14,15,81,10,8,46,54,163,99,254,187,0,0,2,0,42,255,45,2,23,1,186,0,35,0,52,0,0,69,34,38,38,39,55,
++22,22,51,50,54,54,53,53,23,6,6,35,34,38,38,53,52,54,54,51,50,22,23,7,55,51,17,20,6,6,3,20,22,22,51,50,54,54,55,53,
++46,2,35,34,6,6,1,31,51,74,57,25,66,29,65,45,42,61,35,7,17,90,67,58,98,58,62,100,57,56,87,22,6,12,103,63,111,206,35,61,
++38,33,54,38,9,9,39,54,32,38,61,35,211,24,39,21,77,27,36,27,51,35,105,21,39,56,59,102,64,66,103,59,40,30,16,67,254,87,59,95,
++55,1,172,38,62,36,22,40,27,92,27,39,22,34,60,0,0,1,0,77,0,0,1,236,3,12,0,21,0,0,115,17,51,17,39,54,54,51,50,22,
++23,17,35,17,38,38,39,34,6,6,21,21,77,110,2,22,86,60,60,78,1,112,1,34,37,34,54,31,3,12,254,62,17,41,53,70,57,254,198,1,
++18,32,39,1,42,71,45,188,255,255,0,72,0,0,0,199,2,123,6,38,0,79,0,0,0,6,0,205,24,244,0,1,0,77,0,0,0,189,1,167,
++0,3,0,0,83,51,17,35,77,112,112,1,167,254,89,0,255,255,0,57,0,0,1,6,2,104,6,38,0,79,0,0,0,6,0,201,13,251,255,255,
++255,214,0,0,1,52,2,151,6,38,0,79,0,0,0,6,0,203,184,249,255,255,255,233,0,0,1,33,2,82,6,38,0,79,0,0,0,6,0,204,
++176,0,255,255,255,233,0,0,0,189,2,109,6,38,0,79,0,0,0,6,0,206,213,0,255,255,0,27,255,52,0,208,2,123,6,38,0,85,0,0,
++0,6,0,205,33,244,0,1,0,27,255,52,0,200,1,167,0,9,0,0,87,39,54,54,53,17,51,17,20,6,92,65,28,33,112,50,204,69,24,68,
++47,1,163,254,87,73,99,0,0,3,0,77,0,0,1,231,3,12,0,3,0,7,0,11,0,0,115,17,51,17,19,19,35,39,7,39,37,23,77,112,
++105,193,131,136,65,11,1,0,69,3,12,252,244,1,28,254,228,220,93,107,199,60,0,1,0,77,0,0,0,189,3,12,0,3,0,0,83,51,17,35,
++77,112,112,3,12,252,244,0,0,1,0,77,0,0,2,251,1,186,0,39,0,0,83,23,39,54,54,51,50,22,22,23,7,54,54,51,50,22,23,17,
++35,17,38,38,39,34,6,6,7,21,35,17,38,38,39,34,6,6,21,21,35,17,178,9,3,24,83,55,35,54,37,5,5,26,82,46,62,74,1,111,
++1,24,33,36,53,28,1,112,1,26,33,35,52,28,112,1,167,86,7,46,52,22,40,30,2,43,51,71,56,254,197,1,16,30,41,2,45,71,39,190,
++1,16,30,41,2,45,71,39,190,1,167,0,0,1,0,77,0,0,1,236,1,185,0,21,0,0,83,23,39,54,54,51,50,22,23,17,35,17,38,38,
++39,34,6,6,21,21,35,17,178,9,3,21,88,60,60,78,1,112,1,34,37,34,54,31,112,1,167,91,12,44,53,70,57,254,198,1,18,32,39,1,
++41,71,46,188,1,167,255,255,0,77,0,0,1,236,2,102,6,38,0,89,0,0,0,6,0,198,55,8,0,2,0,42,255,245,2,1,1,186,0,15,
++0,31,0,0,119,52,54,54,51,50,22,22,21,20,6,6,35,34,38,38,55,20,22,22,51,50,54,54,53,52,38,38,35,34,6,6,42,61,108,69,
++71,105,57,57,106,71,69,107,61,113,32,56,34,37,55,31,31,55,37,35,55,32,216,64,103,59,59,103,64,64,103,60,55,102,69,37,61,36,36,61,
++37,38,61,36,37,60,255,255,0,42,255,245,2,1,2,120,6,38,0,91,0,0,0,7,0,201,0,156,0,11,255,255,0,42,255,245,2,1,2,167,
++6,38,0,91,0,0,0,6,0,203,72,9,255,255,0,42,255,245,2,1,2,98,6,38,0,91,0,0,0,6,0,204,64,16,255,255,0,42,255,245,
++2,1,2,125,6,38,0,91,0,0,0,6,0,206,100,16,0,3,0,42,255,227,2,1,1,204,0,3,0,19,0,35,0,0,65,1,39,1,5,52,
++54,54,51,50,22,22,21,20,6,6,35,34,38,38,55,20,22,22,51,50,54,54,53,52,38,38,35,34,6,6,1,236,254,125,54,1,128,254,119,61,
++108,69,71,105,57,57,106,71,69,107,61,113,32,56,34,37,55,31,31,55,37,35,55,32,1,157,254,70,50,1,183,244,64,103,59,59,103,64,64,103,
++60,55,102,69,37,61,36,36,61,37,38,61,36,37,60,0,255,255,0,42,255,245,2,1,2,110,6,38,0,91,0,0,0,6,0,198,49,16,0,2,
++0,77,255,53,2,51,1,186,0,20,0,37,0,0,69,34,38,39,55,17,35,17,51,23,39,54,54,51,50,22,22,21,20,6,6,39,50,54,54,53,
++52,38,38,35,34,6,6,7,21,30,2,1,78,44,82,25,5,111,97,15,10,31,89,56,60,94,54,59,104,88,37,63,38,35,59,36,33,52,36,10,
++7,34,52,11,38,33,34,254,215,2,122,98,30,34,45,56,103,70,70,100,54,89,34,61,38,40,61,35,22,41,28,85,27,43,23,0,0,2,0,77,
++255,53,2,51,3,12,0,22,0,39,0,0,69,34,38,38,39,55,17,35,17,51,17,39,62,2,51,50,22,22,21,20,6,6,39,50,54,54,53,52,
++38,38,35,34,6,6,7,21,30,2,1,78,30,56,46,15,1,111,112,11,20,54,66,38,59,94,54,59,104,88,38,62,38,36,59,35,33,52,36,10,
++7,35,51,11,17,31,23,38,254,211,3,215,254,67,25,23,37,22,56,103,70,70,100,54,89,35,60,38,39,62,35,22,41,28,86,27,42,23,0,2,
++0,42,255,53,2,16,1,186,0,20,0,37,0,0,87,34,38,38,53,52,54,54,51,50,22,23,7,53,51,17,35,17,23,6,6,39,50,54,54,55,
++53,46,2,35,34,6,6,21,20,22,22,247,56,93,56,61,101,59,56,81,27,11,112,111,3,25,91,19,33,55,36,7,9,37,51,34,34,60,36,36,
++60,11,54,100,69,71,103,56,44,35,30,98,253,134,1,45,42,29,38,89,23,43,27,85,28,41,22,35,62,39,38,60,35,0,0,1,0,77,0,0,
++1,96,1,186,0,14,0,0,83,23,39,62,2,51,7,38,6,6,21,21,35,17,178,10,4,17,63,67,21,5,48,71,40,111,1,167,120,17,38,54,
++30,112,4,42,71,39,182,1,167,0,0,1,0,40,255,247,1,120,1,184,0,44,0,0,87,34,38,39,55,22,22,51,50,54,54,53,52,38,38,39,
++38,38,53,52,54,54,51,50,22,23,7,38,38,39,38,6,6,21,20,22,22,23,30,2,21,20,6,6,204,48,87,29,47,28,55,25,19,31,19,28,
++44,25,54,54,34,70,53,48,71,31,43,18,49,20,18,28,18,29,46,23,31,47,28,38,76,9,34,33,63,27,25,9,20,17,20,23,15,7,18,65,
++43,33,61,40,22,24,68,18,19,1,1,11,20,13,20,24,14,8,9,32,45,33,38,67,40,0,0,1,0,42,255,246,2,52,2,156,0,52,0,0,
++83,52,54,54,23,50,22,22,21,20,6,7,30,2,21,20,6,6,35,34,38,39,55,22,22,51,50,54,54,53,52,38,38,7,35,39,50,54,53,52,
++38,38,35,34,6,21,17,35,17,35,53,51,107,58,97,58,65,88,46,35,36,34,53,29,51,88,58,44,59,13,44,15,29,16,33,42,21,26,49,35,
++5,1,32,39,20,37,28,56,46,112,65,65,1,203,65,93,51,1,39,64,39,41,70,18,14,50,78,57,68,92,47,25,12,68,12,9,35,58,36,43,
++61,32,1,98,35,29,23,34,19,81,74,254,91,1,81,91,0,1,0,45,0,0,1,84,2,97,0,11,0,0,83,51,21,51,21,35,17,35,17,35,
++53,51,118,112,110,110,112,73,73,2,97,186,88,254,177,1,79,88,0,1,0,77,255,238,1,228,1,167,0,22,0,0,87,34,38,39,17,51,17,22,
++22,51,50,54,54,53,53,51,17,35,39,23,14,2,213,58,76,2,112,2,32,35,33,51,30,112,101,9,3,13,48,65,18,71,56,1,58,254,238,31,
++40,41,72,45,187,254,89,93,14,28,44,25,255,255,0,77,255,238,1,228,2,120,6,38,0,105,0,0,0,7,0,201,0,161,0,11,255,255,0,77,
++255,238,1,228,2,167,6,38,0,105,0,0,0,6,0,203,76,9,255,255,0,77,255,238,1,228,2,98,6,38,0,105,0,0,0,6,0,204,68,16,
++255,255,0,77,255,238,1,228,2,125,6,38,0,105,0,0,0,6,0,206,104,16,0,1,0,15,255,245,1,239,1,167,0,7,0,0,69,3,51,19,
++39,19,51,3,1,2,243,133,153,69,138,125,232,11,1,178,254,194,3,1,59,254,78,0,0,1,0,15,255,231,2,151,1,167,0,13,0,0,65,19,
++7,19,51,11,3,51,19,39,55,39,1,105,112,21,101,110,193,136,124,195,110,119,38,88,29,1,167,254,255,2,1,3,254,64,1,30,254,226,1,192,
++254,240,6,203,63,0,0,3,0,15,0,0,1,218,1,167,0,3,0,7,0,11,0,0,83,55,51,7,23,35,1,51,19,7,35,55,250,93,112,165,
++184,135,254,188,138,84,104,113,165,1,19,148,229,194,1,167,254,237,148,223,0,2,0,15,255,53,1,239,1,167,0,3,0,7,0,0,87,1,51,1,
++39,3,51,19,112,1,25,102,254,239,1,206,126,166,203,2,114,253,142,200,1,170,254,143,255,255,0,15,255,53,1,239,2,104,6,38,0,113,0,0,
++0,7,0,201,0,141,255,251,255,255,0,15,255,53,1,239,2,82,6,38,0,113,0,0,0,6,0,204,48,0,0,1,0,25,0,0,1,179,1,208,
++0,17,0,0,83,34,38,53,53,51,21,20,22,51,33,3,39,33,21,33,19,23,128,33,48,84,16,18,1,14,246,21,1,8,254,105,251,18,1,76,
++44,40,48,14,18,9,254,157,24,92,1,108,32,0,0,2,0,30,1,168,1,83,2,217,0,21,0,36,0,0,83,34,38,38,53,52,54,54,51,50,
++22,23,7,55,51,17,35,53,23,14,2,39,50,54,54,55,53,38,38,35,34,6,21,20,22,22,159,36,59,34,35,58,34,38,48,13,4,7,80,86,
++7,3,26,42,3,18,26,19,4,6,37,25,29,40,19,32,1,168,33,68,49,48,69,38,28,21,15,53,254,224,64,15,6,27,22,69,14,26,18,53,
++25,31,45,37,24,38,23,0,0,2,0,30,1,166,1,90,2,215,0,15,0,31,0,0,83,52,54,54,51,50,22,22,21,20,6,6,35,34,38,38,
++55,20,22,22,51,50,54,54,53,52,38,38,35,34,6,6,30,40,72,47,47,70,40,39,71,48,46,72,40,87,19,31,20,21,33,18,19,32,21,20,
++32,18,2,63,44,68,40,40,68,44,43,70,40,38,68,46,21,36,20,20,36,21,22,36,21,22,35,0,0,2,0,35,255,254,2,78,2,155,0,19,
++0,35,0,0,69,34,46,2,53,52,62,2,51,50,30,2,21,20,14,2,39,50,54,54,53,52,38,38,7,38,6,6,21,20,22,22,1,57,60,101,
++75,42,40,74,102,62,59,101,75,42,42,75,101,60,55,69,33,33,69,55,54,70,32,32,70,2,43,86,125,81,88,127,82,37,43,85,125,81,83,126,
++84,42,111,58,103,66,64,99,57,1,1,58,100,65,64,102,58,0,0,1,0,52,0,0,0,235,2,148,0,5,0,0,83,51,17,35,17,35,52,183,
++117,66,2,148,253,108,2,36,0,1,0,38,0,0,2,2,2,156,0,39,0,0,115,62,3,53,52,46,2,35,34,14,2,21,20,22,23,7,46,2,
++53,52,54,54,51,50,22,22,21,20,14,2,7,39,33,21,54,62,116,92,53,18,32,41,24,29,42,26,14,21,18,71,26,36,19,57,109,78,65,97,
++54,35,60,73,37,52,1,17,63,118,111,104,48,28,42,28,14,18,29,33,17,33,51,19,65,15,59,66,25,55,96,61,59,98,57,48,91,89,86,44,
++16,112,0,1,0,48,255,248,1,207,2,148,0,36,0,0,65,3,39,54,54,51,54,30,2,21,20,6,6,35,34,38,39,55,22,22,51,50,54,54,
++53,52,38,35,34,6,7,39,55,23,35,53,1,189,166,66,12,28,13,37,70,56,34,65,107,63,48,101,31,59,17,65,36,31,53,34,60,53,29,36,
++16,3,140,35,228,2,148,254,227,33,6,6,1,19,46,78,58,71,102,55,40,33,96,21,36,29,55,39,52,60,7,5,3,233,15,112,0,2,0,12,
++0,0,1,249,2,156,0,10,0,15,0,0,119,49,1,51,17,51,21,35,21,35,53,55,7,39,51,53,12,1,153,2,82,82,117,6,132,14,140,154,
++2,2,254,86,89,153,154,255,172,5,181,0,0,1,0,55,255,248,1,209,2,148,0,35,0,0,87,34,38,39,55,22,22,51,50,54,54,53,52,38,
++38,35,34,6,7,35,17,33,21,35,21,39,54,54,51,50,22,22,21,20,6,6,244,56,103,30,61,19,67,32,32,50,29,27,54,38,33,59,34,1,
++1,65,221,14,16,35,18,68,94,49,58,100,8,41,30,91,22,29,28,50,34,37,56,32,18,20,1,102,112,143,24,4,5,60,100,59,64,103,60,0,
++0,2,0,35,255,248,2,3,2,158,0,25,0,42,0,0,69,34,38,38,53,52,62,2,55,23,14,2,7,39,54,54,51,50,22,22,21,20,6,6,
++39,50,54,54,53,52,38,38,35,34,6,6,21,21,20,22,22,1,23,69,110,65,48,84,106,58,78,81,107,55,3,29,27,86,71,50,90,57,68,107,
++66,34,54,32,32,55,33,33,54,33,32,55,8,65,123,86,63,114,103,88,36,84,36,100,104,45,4,58,65,55,94,63,69,101,54,104,29,54,37,35,
++51,28,27,46,27,20,30,52,32,0,0,1,0,35,0,0,1,216,2,148,0,6,0,0,65,1,35,19,23,33,53,1,216,254,255,130,224,39,254,199,
++2,148,253,108,2,51,15,112,0,3,0,23,255,248,1,248,2,156,0,30,0,47,0,60,0,0,119,52,54,54,55,38,38,53,52,54,54,51,50,22,
++22,21,20,6,7,30,2,21,20,6,6,35,34,38,38,53,55,20,22,22,51,50,54,54,53,52,38,38,39,38,6,6,21,19,20,22,51,50,54,53,
++52,38,35,34,6,21,23,38,58,27,26,36,47,82,50,51,81,49,37,27,28,57,39,64,109,69,69,108,62,119,33,54,33,35,57,34,33,54,34,33,
++57,35,55,42,27,26,41,40,27,27,42,210,52,73,49,14,20,54,44,44,69,39,39,66,42,48,54,21,15,49,73,51,57,100,61,61,100,57,5,34,
++57,34,34,57,34,34,56,34,1,1,33,57,36,1,31,27,38,38,27,29,40,40,29,0,0,2,0,35,255,241,2,3,2,149,0,25,0,41,0,0,
++119,34,38,38,53,52,54,54,51,50,22,22,21,20,14,2,7,39,62,2,55,23,6,6,39,50,54,53,53,52,38,38,35,34,6,6,21,20,22,22,
++231,49,90,57,67,108,60,70,110,65,58,96,116,58,78,82,122,69,4,31,29,83,30,52,68,32,54,34,33,55,32,33,54,212,54,96,61,75,106,57,
++61,108,69,79,130,104,87,38,85,39,91,94,43,2,59,64,98,63,46,20,32,53,33,31,56,38,38,55,29,0,0,1,0,37,1,16,0,204,2,149,
++0,5,0,0,83,51,17,35,17,35,37,167,104,63,2,149,254,123,1,33,0,1,0,59,1,33,1,104,2,182,0,27,0,0,83,54,54,23,22,22,
++21,20,14,2,7,55,51,21,33,53,62,3,53,52,38,35,34,6,7,59,18,81,43,65,80,44,68,70,26,16,206,254,222,24,54,49,32,30,28,23,
++45,11,2,119,27,36,1,1,70,62,42,74,62,53,22,76,94,64,14,39,46,52,26,37,33,26,17,0,0,1,0,49,1,30,1,59,2,173,0,34,
++0,0,83,34,38,39,55,22,22,55,50,54,53,52,38,35,34,6,7,39,55,23,35,53,51,7,39,54,54,51,50,22,22,21,20,6,6,164,42,58,
++15,32,9,36,26,26,35,38,27,16,23,7,5,83,24,140,236,104,73,13,34,24,28,55,38,37,68,1,30,32,16,65,10,31,1,32,33,36,30,5,
++4,10,130,17,81,189,20,11,16,25,51,39,39,65,38,0,0,1,0,33,1,28,1,96,2,169,0,11,0,0,65,21,33,39,19,51,17,35,17,55,
++7,39,1,96,254,195,2,204,70,97,24,120,15,1,189,64,29,1,15,254,115,1,25,4,164,40,0,1,0,9,0,0,2,9,2,178,0,3,0,0,
++65,1,35,1,2,9,254,105,105,1,151,2,178,253,78,2,178,0,255,255,0,39,255,248,3,68,2,178,4,38,0,129,2,2,0,39,0,130,1,220,
++254,215,0,6,0,133,126,0,0,3,0,39,0,0,3,34,2,178,0,3,0,9,0,21,0,0,65,1,35,1,5,51,17,35,17,35,1,21,33,39,
++19,51,17,35,17,55,7,39,2,148,254,105,105,1,151,253,252,167,104,63,2,251,254,195,2,204,69,96,24,120,15,2,178,253,78,2,178,29,254,123,
++1,33,254,112,64,29,1,15,254,115,1,25,4,164,40,0,255,255,0,50,0,0,3,36,2,178,4,38,0,131,1,0,0,39,0,133,0,166,0,0,
++0,7,0,132,1,196,254,229,0,1,0,28,1,178,1,54,2,208,0,46,0,0,83,6,6,7,38,38,39,54,54,55,38,38,39,54,54,55,22,22,
++23,53,51,20,6,21,54,54,55,22,22,23,6,6,7,49,22,22,23,6,6,7,38,38,39,20,6,21,35,135,18,36,18,8,18,9,19,35,19,18,
++36,18,8,16,8,18,37,19,69,1,19,37,19,8,16,8,18,37,20,19,36,19,8,18,9,18,36,19,1,65,2,5,11,20,11,15,31,15,9,21,
++10,11,22,10,14,29,14,11,22,10,87,22,43,22,10,21,11,14,29,14,10,22,11,11,21,10,15,30,15,10,22,11,20,41,21,0,0,1,255,252,
++255,237,1,136,2,236,0,7,0,0,83,22,18,23,35,38,2,39,110,70,142,70,113,71,141,71,2,236,192,254,129,192,192,1,127,192,255,255,0,26,
++0,227,0,146,1,93,4,7,0,146,0,0,0,227,0,2,0,26,0,0,0,146,1,143,0,12,0,25,0,0,83,52,54,51,50,22,21,20,6,35,
++34,38,53,17,52,54,51,50,22,21,20,6,35,34,38,53,26,38,23,21,38,38,21,23,38,38,23,21,38,38,21,23,38,1,82,26,35,35,26,28,
++33,33,28,254,235,25,36,36,25,28,33,33,28,0,0,1,255,253,255,134,0,174,0,88,0,7,0,0,119,6,6,7,35,54,54,55,174,22,43,22,
++90,20,38,20,88,53,104,53,53,104,53,0,0,3,0,26,0,0,1,253,0,122,0,12,0,25,0,38,0,0,119,52,54,51,50,22,21,20,6,35,
++34,38,53,51,52,54,51,50,22,21,20,6,35,34,38,53,51,52,54,51,50,22,21,20,6,35,34,38,53,26,38,23,21,38,38,21,23,38,182,38,
++23,21,37,37,21,23,38,182,37,23,22,37,37,22,23,37,61,25,36,36,25,28,33,33,28,25,36,36,25,28,33,33,28,25,36,36,25,28,33,33,
++28,0,0,2,0,33,255,253,0,169,2,250,0,3,0,15,0,0,83,51,17,35,23,34,38,53,52,54,51,50,22,21,20,6,49,100,100,53,30,39,
++39,30,29,38,37,2,250,253,198,195,33,27,26,36,36,26,27,33,0,2,0,33,255,43,0,169,2,40,0,3,0,15,0,0,87,51,17,35,55,34,
++6,21,20,22,51,50,54,53,52,38,49,100,100,53,30,39,39,30,29,38,37,213,2,58,195,34,26,27,35,35,27,26,34,0,0,2,0,24,0,0,
++2,17,2,141,0,55,0,63,0,0,65,6,6,7,51,54,54,55,51,6,6,7,51,6,6,7,35,6,6,7,51,6,6,7,35,6,6,7,35,54,
++54,55,35,6,6,7,35,54,54,55,35,54,54,55,51,54,54,55,35,54,54,55,51,54,54,55,19,6,6,7,51,54,54,55,1,14,6,11,7,86,
++6,12,5,102,6,11,7,96,3,3,4,96,3,5,3,96,3,6,3,96,5,11,5,101,5,11,5,85,5,12,5,102,6,11,5,88,4,6,2,88,
++3,5,3,88,4,4,3,87,6,12,6,67,2,6,3,86,3,5,2,2,141,47,93,47,47,93,47,47,93,47,24,49,24,22,44,23,24,49,25,46,
++90,46,46,90,46,46,90,46,46,90,46,25,49,24,23,44,22,24,49,24,47,93,47,254,228,22,44,23,23,44,22,0,0,1,0,26,0,0,0,146,
++0,122,0,12,0,0,119,52,54,51,50,22,21,20,6,35,34,38,53,26,38,23,21,38,38,21,23,38,61,25,36,36,25,28,33,33,28,0,0,2,
++0,15,255,253,1,181,2,232,0,35,0,47,0,0,119,53,52,54,54,55,54,54,53,52,38,38,35,34,6,6,7,39,62,3,51,50,22,22,21,20,
++6,6,7,14,2,21,21,7,34,38,53,52,54,51,50,22,21,20,6,157,26,40,21,30,44,28,42,23,32,46,30,10,92,6,32,53,78,52,57,90,
++54,29,43,24,19,34,19,55,30,39,39,30,29,38,38,190,59,49,62,44,19,25,54,44,28,42,24,28,45,26,43,20,54,52,34,42,83,63,51,66,
++48,22,18,37,51,40,33,193,33,27,26,36,36,26,27,33,0,2,0,27,255,51,1,193,2,30,0,35,0,47,0,0,65,21,20,6,6,7,6,6,
++21,20,22,22,51,50,54,54,55,23,14,3,35,46,2,53,52,54,54,55,62,2,53,53,55,50,22,21,20,6,35,34,38,53,52,54,1,51,26,40,
++22,29,44,28,42,23,32,46,30,10,92,7,31,54,77,52,56,92,53,29,44,23,20,33,19,55,30,39,39,30,29,38,37,1,93,59,48,63,43,20,
++25,54,44,28,42,24,28,46,25,43,20,54,52,34,1,41,84,62,51,66,49,21,19,36,51,40,33,193,33,27,26,36,36,26,27,33,0,2,0,64,
++1,223,1,42,2,219,0,5,0,11,0,0,83,6,6,7,35,53,51,6,6,7,35,53,163,1,2,1,95,234,1,2,1,95,2,219,63,125,64,252,
++63,125,64,252,0,1,0,37,1,223,0,137,2,219,0,5,0,0,83,6,6,7,35,53,137,1,2,1,96,2,219,63,125,64,252,0,0,2,255,238,
++255,134,0,179,1,120,0,12,0,20,0,0,83,52,54,51,50,22,21,20,6,35,34,38,53,23,6,6,7,35,54,54,55,60,37,23,22,37,37,22,
++22,38,100,22,43,22,91,20,39,20,1,59,25,36,36,26,27,33,33,28,227,53,104,53,53,104,53,0,0,1,0,17,255,237,1,145,2,236,0,7,
++0,0,65,6,2,7,35,54,18,55,1,145,71,141,71,101,71,141,71,2,236,192,254,129,192,192,1,127,192,0,0,1,0,102,0,0,1,252,0,97,
++0,3,0,0,119,33,21,33,102,1,150,254,106,97,97,0,0,1,0,34,255,104,1,69,2,246,0,45,0,0,65,34,6,6,21,21,20,6,6,7,
++30,2,21,21,20,22,22,51,51,21,35,34,46,2,53,53,52,38,38,35,49,53,62,2,53,53,52,62,2,51,51,21,1,27,20,23,9,22,30,14,
++12,31,23,9,23,20,42,70,26,50,41,24,16,36,28,28,36,16,24,40,51,26,70,2,147,14,43,45,110,43,58,33,9,9,33,51,36,127,44,43,
++15,98,3,20,54,51,161,29,55,36,96,1,36,55,29,163,48,50,20,3,99,0,0,1,0,58,255,104,1,93,2,246,0,47,0,0,87,50,54,54,
++53,53,52,54,54,55,46,2,53,53,52,38,38,35,35,53,51,50,30,2,21,21,20,30,2,23,49,21,14,3,21,21,20,14,2,35,35,53,100,21,
++23,9,23,31,12,12,32,22,9,23,21,42,70,26,49,41,25,8,18,32,22,22,32,18,8,24,40,51,26,70,54,15,44,44,118,40,54,33,8,9,
++32,52,36,127,45,42,14,99,3,19,50,48,161,21,45,38,24,1,95,1,24,38,45,21,156,47,50,20,3,98,0,1,0,100,255,105,1,63,2,246,
++0,7,0,0,83,51,21,35,17,51,21,35,100,219,102,102,219,2,246,105,253,67,103,0,0,1,0,48,255,105,1,11,2,246,0,7,0,0,69,35,
++53,51,17,35,53,51,1,11,219,102,102,219,151,104,2,189,104,0,0,1,0,91,255,89,1,92,2,245,0,18,0,0,83,52,54,54,55,23,14,2,
++21,20,22,22,23,7,46,2,53,91,49,76,42,90,38,64,38,38,64,38,90,42,76,49,1,39,102,177,138,45,46,45,123,155,93,93,155,122,45,47,
++46,138,177,101,0,1,0,64,255,89,1,65,2,245,0,18,0,0,65,20,6,6,7,39,62,2,53,52,38,38,39,55,30,2,21,1,65,49,75,43,
++90,39,63,38,38,63,39,90,43,75,49,1,39,101,177,139,45,47,44,123,155,93,93,155,123,44,47,45,139,176,102,0,0,1,0,101,0,168,2,98,
++1,10,0,3,0,0,83,33,21,33,101,1,253,254,3,1,10,98,0,1,0,102,0,168,1,151,1,10,0,3,0,0,83,33,21,33,102,1,49,254,
++207,1,10,98,0,1,0,54,0,172,0,241,1,14,0,3,0,0,83,51,21,35,54,187,187,1,14,98,255,255,0,54,0,172,0,241,1,14,4,6,
++0,162,0,0,0,2,0,38,0,47,1,250,1,181,0,19,0,39,0,0,119,62,5,55,21,14,3,7,30,3,23,21,39,62,5,55,21,14,3,7,
++30,3,23,21,38,3,35,51,57,51,35,3,4,30,37,29,4,4,29,37,30,4,3,3,35,52,56,52,35,3,4,30,37,30,4,4,30,37,30,4,
++243,3,29,42,46,43,28,3,101,4,26,32,27,4,4,27,33,27,4,101,196,3,29,42,46,43,28,3,101,4,26,32,27,4,4,27,33,27,4,101,
++0,2,0,88,0,47,2,44,1,181,0,19,0,39,0,0,101,46,5,39,21,30,3,23,14,3,7,21,55,46,5,39,21,30,3,23,14,3,7,21,
++2,44,3,35,51,57,51,35,3,4,29,38,29,4,4,29,38,29,4,3,3,35,52,56,52,35,3,4,30,37,30,4,4,30,37,30,4,243,3,29,
++42,46,43,28,3,101,4,26,32,27,4,4,27,33,27,4,101,196,3,29,42,46,43,28,3,101,4,26,32,27,4,4,27,33,27,4,101,0,255,255,
++0,27,2,65,1,36,2,225,4,39,0,168,0,133,0,0,0,6,0,168,3,0,255,255,0,29,2,50,1,34,2,210,4,38,0,169,0,0,0,6,
++0,169,127,0,0,1,0,24,2,65,0,159,2,225,0,8,0,0,83,23,6,6,23,7,38,54,54,101,58,22,26,7,88,6,16,38,2,225,25,23,
++71,34,7,36,61,48,0,1,0,29,2,50,0,163,2,210,0,9,0,0,83,39,54,54,39,55,22,6,6,7,86,57,21,26,7,88,6,18,36,23,
++2,50,26,20,72,35,7,28,64,53,15,0,0,2,0,42,255,188,1,174,1,235,0,3,0,33,0,0,83,51,17,35,55,6,6,35,34,38,38,53,
++52,54,54,51,50,22,23,7,38,38,35,34,6,6,21,20,22,22,51,50,54,55,238,68,68,189,28,81,41,70,106,59,63,103,57,54,82,29,55,16,
++51,33,33,56,32,34,59,39,26,42,17,1,235,253,209,107,23,27,55,99,69,69,100,53,29,25,73,13,23,34,59,38,36,60,35,15,13,0,0,2,
++0,94,0,201,1,153,2,4,0,40,0,57,0,0,65,22,21,20,6,7,23,7,38,38,39,6,35,34,38,39,49,7,39,55,38,38,53,49,52,54,
++55,38,38,39,55,23,54,54,51,50,22,23,49,55,23,7,20,22,22,51,50,54,54,53,52,38,38,35,34,6,6,21,1,127,24,14,12,28,48,8,
++13,8,36,45,23,40,17,29,48,28,11,14,13,11,7,13,7,48,27,19,40,23,23,41,18,27,48,243,24,39,24,24,39,24,24,39,24,24,39,24,
++1,186,37,44,23,42,18,28,48,7,15,7,23,12,10,29,48,28,18,43,23,23,40,17,7,13,7,48,27,11,14,14,11,27,48,108,23,40,23,23,
++40,23,25,39,23,23,39,25,0,2,0,42,255,188,2,16,3,27,0,7,0,56,0,0,87,17,55,17,51,17,7,17,19,38,38,35,34,6,21,20,
++22,22,23,30,3,21,20,6,6,35,34,38,38,39,55,30,2,51,50,54,54,53,52,38,38,39,46,3,53,52,54,54,55,50,22,23,249,28,68,27,
++164,39,88,40,54,63,43,69,38,33,65,52,30,57,108,77,46,87,78,33,52,24,62,66,29,31,61,41,35,58,34,34,70,61,38,56,99,65,77,109,
++42,68,1,180,38,1,133,254,104,49,254,106,2,136,20,29,48,42,30,45,33,15,12,33,48,71,52,57,95,56,20,35,22,91,18,30,18,21,46,38,
++31,44,33,13,13,32,47,68,50,60,88,52,2,37,26,0,0,2,0,64,0,0,2,91,2,202,0,3,0,46,0,0,65,21,33,53,55,52,54,54,
++51,50,22,23,7,46,2,35,34,6,6,21,17,21,20,6,6,7,39,51,50,54,53,53,55,21,20,14,2,35,33,53,51,50,54,54,53,1,162,254,
++190,66,55,99,66,72,101,25,84,9,26,42,35,37,48,22,3,11,12,16,208,31,28,101,14,33,52,37,254,109,45,21,22,10,1,142,113,113,149,47,
++77,43,56,49,58,13,23,15,22,44,32,254,222,21,16,34,30,10,9,20,22,38,1,71,27,44,33,18,112,12,39,39,0,3,0,23,0,0,2,169,
++2,216,0,3,0,7,0,17,0,0,83,33,21,33,23,33,21,33,55,1,51,19,7,19,51,1,17,35,169,1,120,254,136,1,1,119,254,137,122,254,
++243,143,205,35,202,143,254,239,116,1,51,91,53,91,233,1,167,254,189,3,1,70,254,89,254,207,0,1,0,88,0,52,1,197,1,161,0,11,0,0,
++83,51,21,51,21,35,21,35,53,35,53,51,219,102,132,132,102,131,131,1,161,134,98,133,133,98,0,1,0,102,0,0,1,201,1,98,0,27,0,0,
++65,54,54,55,22,22,23,6,6,7,22,22,23,7,38,38,39,6,6,7,38,38,39,54,54,55,39,55,1,26,22,43,23,21,42,20,21,43,21,22,
++43,24,89,22,46,23,20,45,21,22,43,21,23,43,23,92,87,1,6,23,43,23,20,45,21,21,44,23,21,46,23,87,22,44,23,22,44,21,21,42,
++21,23,43,23,91,88,0,3,0,69,0,48,1,178,1,215,0,12,0,25,0,29,0,0,83,52,54,51,50,22,21,20,6,35,34,38,53,17,52,54,
++51,50,22,21,20,6,35,34,38,53,39,33,21,33,195,37,23,21,38,38,21,23,37,37,23,21,38,38,21,23,37,126,1,109,254,147,1,153,26,36,
++36,26,27,33,33,27,254,212,26,35,35,26,28,33,33,28,197,98,0,2,0,102,0,105,2,103,1,144,0,3,0,7,0,0,83,33,21,33,21,33,
++21,33,102,2,1,253,255,2,1,253,255,1,144,98,99,98,0,1,0,88,255,242,2,19,1,241,0,6,0,0,119,55,39,53,5,1,49,88,229,229,
++1,187,254,69,108,134,134,121,255,255,0,0,0,1,0,49,255,242,1,236,1,241,0,5,0,0,65,7,23,21,37,1,1,236,229,229,254,69,1,187,
++1,119,134,134,121,255,1,0,0,2,0,88,0,78,1,197,2,68,0,11,0,15,0,0,83,51,21,51,21,35,21,35,53,35,53,51,3,33,21,33,
++219,102,132,132,102,131,131,131,1,109,254,147,2,68,135,97,134,134,97,254,243,98,0,1,0,25,1,174,1,158,2,86,0,29,0,0,65,34,38,39,
++38,38,35,34,6,6,23,39,38,54,54,51,50,22,23,22,22,51,50,54,54,39,23,22,6,6,1,49,39,50,21,13,27,16,14,20,9,1,69,3,
++26,55,40,30,45,20,16,29,16,15,16,6,1,69,7,26,51,1,174,34,18,12,19,22,38,23,1,45,76,46,32,18,14,23,24,39,24,1,49,76,
++42,0,0,1,0,61,0,104,1,171,1,53,0,5,0,0,83,33,21,35,53,35,61,1,110,117,249,1,53,205,93,0,0,1,0,77,255,55,1,228,
++1,167,0,26,0,0,87,34,38,39,23,17,35,17,17,51,17,22,22,51,50,54,54,53,53,51,17,35,39,23,14,2,213,56,71,5,108,112,112,2,
++32,35,33,51,30,112,101,11,5,14,47,65,18,69,52,12,254,220,1,55,1,57,254,238,31,40,41,72,45,187,254,89,98,19,28,44,25,0,0,5,
++0,52,255,235,2,232,2,123,0,15,0,27,0,43,0,55,0,59,0,0,83,34,38,38,53,52,54,54,51,50,22,22,21,20,6,6,39,20,22,51,
++50,54,53,52,38,35,34,6,1,34,38,38,53,52,54,54,51,50,22,22,21,20,6,6,39,20,22,51,50,54,53,52,38,35,34,6,19,1,39,1,
++201,49,67,33,33,67,49,50,66,34,34,66,101,25,26,27,24,24,27,26,25,1,188,50,67,33,33,67,50,49,67,34,34,67,101,25,27,26,25,25,
++26,27,25,141,254,67,110,1,187,1,22,46,80,52,52,80,46,46,80,52,52,80,46,178,45,54,54,45,50,48,47,253,240,46,81,52,52,80,46,46,
++80,52,52,81,46,178,45,54,54,45,50,49,48,1,171,253,131,2,2,123,0,2,0,42,255,34,3,231,2,147,0,76,0,93,0,0,69,34,46,2,
++53,52,62,3,51,50,30,2,21,20,14,2,35,34,38,38,55,23,14,2,35,34,38,38,55,52,54,54,51,50,22,22,23,55,51,3,6,22,22,51,
++50,62,2,53,52,38,38,35,34,14,3,21,20,30,2,51,50,54,55,23,14,2,3,50,54,54,55,55,46,2,35,34,6,6,21,20,22,22,1,190,
++82,146,113,63,39,83,132,185,122,95,146,102,53,38,67,94,56,42,61,28,8,19,15,61,76,41,55,87,50,1,62,111,72,44,57,36,12,17,106,37,
++2,4,18,16,22,44,35,22,70,136,102,107,153,101,58,25,49,88,116,67,58,113,49,46,39,98,100,1,30,50,39,12,13,4,32,49,31,40,66,38,
++29,53,222,48,97,146,99,63,137,128,102,61,55,99,130,75,62,111,86,49,40,70,46,51,24,50,34,47,88,62,71,117,68,22,37,22,62,254,244,17,
++29,15,31,56,75,44,74,123,74,58,95,108,102,37,80,115,74,37,37,31,65,30,40,20,1,47,22,40,28,92,26,39,22,42,68,40,33,54,32,0,
++0,3,0,52,255,245,2,177,2,248,0,28,0,55,0,59,0,0,97,42,3,49,1,46,2,53,52,54,54,51,50,22,23,7,38,38,35,34,6,21,
++20,22,22,23,7,34,14,2,21,20,22,22,51,50,54,54,55,23,6,6,35,34,38,38,53,52,62,2,55,51,51,3,39,2,177,10,44,47,33,254,
++174,9,27,19,42,81,60,64,99,31,58,31,58,28,40,42,15,16,2,7,27,49,38,22,37,63,38,36,52,36,10,74,26,113,85,68,110,64,43,73,
++90,48,239,107,120,84,1,194,14,44,55,29,42,76,50,51,36,77,30,36,48,32,16,36,27,4,156,21,36,46,26,36,54,31,22,36,22,64,50,70,
++57,99,63,48,81,60,36,1,254,207,51,0,0,1,0,39,0,0,1,214,2,250,0,15,0,0,83,34,38,38,53,52,54,54,51,33,17,35,17,35,
++17,35,204,46,75,44,44,75,46,1,10,100,66,100,1,173,45,76,45,47,75,45,253,6,2,152,253,104,0,2,0,50,255,79,2,12,2,221,0,67,
++0,82,0,0,101,39,30,2,21,20,6,6,35,34,38,38,39,55,30,2,51,50,54,54,53,52,38,38,39,46,3,53,52,54,54,23,7,46,2,53,
++52,62,2,51,50,22,23,7,38,38,39,34,6,6,21,20,22,22,23,30,3,21,20,6,39,54,38,38,39,38,6,7,20,22,22,23,62,2,1,120,
++43,47,76,46,57,101,65,42,82,74,31,58,29,56,53,26,30,49,30,36,57,33,32,67,56,34,53,81,43,10,53,65,28,24,52,81,56,59,101,38,
++50,37,66,33,36,46,22,36,60,35,32,65,55,33,75,38,1,37,54,28,50,62,2,32,56,32,26,50,35,138,42,2,37,66,48,56,92,56,17,33,
++25,96,22,30,15,19,38,26,27,33,22,7,9,25,40,57,40,54,69,31,2,42,18,50,65,36,33,65,54,32,38,31,85,29,24,1,19,31,19,25,
++33,23,9,8,24,38,58,43,57,93,129,24,36,23,4,2,42,31,27,39,26,8,2,20,37,0,0,3,0,70,255,227,3,22,2,169,0,30,0,50,
++0,66,0,0,101,6,6,39,46,2,53,52,54,54,51,50,22,22,23,7,38,38,35,34,6,6,21,20,22,22,51,50,54,55,3,34,46,2,53,52,
++62,2,51,50,30,2,21,20,14,2,39,50,54,54,53,52,38,38,35,34,6,6,21,20,22,22,2,73,24,78,52,52,85,50,49,88,60,20,46,45,
++14,45,16,36,20,26,41,22,22,40,28,22,44,17,103,74,130,100,56,56,100,130,74,74,131,99,56,55,99,130,76,74,119,70,70,119,74,74,120,70,
++68,119,194,23,41,1,2,53,88,52,58,89,52,8,17,13,86,16,10,28,44,26,26,43,27,18,19,254,213,53,96,129,76,77,130,96,53,53,96,130,
++77,76,129,96,53,90,69,119,76,77,119,69,69,119,77,76,120,68,0,5,0,28,1,18,1,234,2,214,0,15,0,31,0,42,0,51,0,55,0,0,
++65,34,38,38,53,52,54,54,51,50,22,22,21,20,6,6,39,50,54,54,53,52,38,38,35,34,6,6,21,20,22,22,3,51,50,22,21,20,6,35,
++35,21,35,55,50,54,53,52,38,35,35,21,23,23,35,39,1,3,63,105,63,63,105,63,64,104,63,63,104,64,46,75,43,43,75,46,46,75,43,43,
++75,36,93,41,41,38,39,36,62,81,16,12,12,15,20,73,40,71,32,1,18,59,102,65,65,102,59,59,102,65,65,102,59,61,43,75,47,48,74,43,
++43,74,48,47,75,43,1,24,39,35,28,48,75,122,16,12,11,17,56,33,89,88,0,2,0,31,1,205,0,247,2,164,0,16,0,29,0,0,83,52,
++54,54,51,50,22,22,21,20,6,6,35,34,38,38,53,23,50,54,53,52,38,35,34,6,21,20,22,51,31,29,50,30,30,48,29,29,48,30,30,50,
++29,110,18,28,28,19,19,26,26,20,2,57,30,48,29,29,48,30,30,49,29,29,49,30,47,27,19,19,27,27,19,19,27,0,0,1,0,90,255,20,
++0,192,2,199,0,3,0,0,83,51,17,35,90,102,102,2,199,252,77,0,0,2,0,62,255,19,0,163,2,199,0,3,0,7,0,0,83,51,17,35,
++21,51,17,35,62,101,101,101,101,2,199,254,156,236,254,156,0,1,0,114,1,231,1,101,2,158,0,16,0,0,65,46,2,39,14,2,7,35,54,54,
++55,49,22,22,23,1,32,4,22,23,4,4,21,23,4,69,30,61,30,31,61,30,1,231,6,28,29,6,6,29,28,6,46,91,46,46,91,46,0,1,
++0,66,1,206,1,144,2,94,0,28,0,0,65,34,38,39,38,38,35,34,6,6,23,35,38,54,54,51,50,22,23,22,22,51,50,54,53,51,22,6,
++6,1,51,33,43,18,12,22,14,13,17,8,1,58,4,23,48,34,26,38,17,14,25,14,19,13,58,5,21,44,1,206,29,15,11,16,19,32,20,39,
++66,39,28,15,13,20,44,31,42,65,36,0,0,1,0,37,1,32,1,73,1,136,0,3,0,0,83,33,21,33,37,1,36,254,220,1,136,104,0,1,
++0,77,2,243,1,155,3,131,0,28,0,0,65,34,38,39,38,38,35,34,6,6,23,39,38,54,54,51,50,22,23,22,22,51,50,54,53,23,22,6,
++6,1,62,33,43,18,12,22,14,13,17,8,1,58,4,23,48,34,26,38,17,14,25,14,19,13,58,5,21,44,2,243,29,16,10,17,19,32,21,1,
++39,65,39,28,14,13,20,43,32,1,42,65,36,0,0,1,0,44,1,231,0,249,2,109,0,3,0,0,83,7,35,55,249,136,69,81,2,109,134,134,
++0,1,0,69,255,23,1,69,0,10,0,30,0,0,87,22,22,51,50,54,53,52,38,35,34,6,7,39,55,23,7,39,54,54,55,54,22,21,20,6,
++6,35,34,38,39,104,11,33,20,23,40,25,35,16,34,13,18,69,86,74,23,11,27,13,54,72,42,65,38,40,54,17,147,11,15,21,20,15,26,8,
++4,53,60,3,84,27,4,4,1,1,45,45,35,46,22,24,17,0,0,1,0,30,1,238,1,124,2,158,0,7,0,0,65,39,55,7,35,55,51,23,
++1,22,87,30,88,103,173,1,176,1,238,88,8,96,176,176,0,2,0,57,1,216,1,113,2,82,0,12,0,25,0,0,83,52,54,51,50,22,21,20,
++6,35,34,38,53,51,52,54,51,50,22,21,20,6,35,34,38,53,57,38,22,22,38,38,22,22,38,192,38,23,21,38,38,21,23,38,2,21,26,35,
++35,26,27,34,34,27,26,35,35,26,27,34,34,27,0,1,0,48,2,16,0,175,2,135,0,11,0,0,83,52,54,51,50,22,21,20,6,35,34,38,
++48,41,24,24,38,38,24,24,41,2,75,26,34,34,26,26,33,34,0,1,0,20,1,231,0,213,2,109,0,3,0,0,83,51,23,35,20,124,69,70,
++2,109,134,0,0,1,0,58,1,210,1,51,2,33,0,3,0,0,83,51,21,35,58,249,249,2,33,79,0,2,0,55,1,193,1,1,2,128,0,11,
++0,23,0,0,83,52,54,51,50,22,21,20,6,35,34,38,55,20,22,51,50,54,53,52,38,35,34,6,55,57,44,43,58,58,43,43,58,60,23,18,
++19,22,22,19,18,23,2,33,43,52,52,43,43,53,53,41,19,24,24,19,21,22,22,0,0,0,0,8,0,102,0,3,0,1,4,9,0,0,1,34,
++0,0,0,3,0,1,4,9,0,2,0,14,1,34,0,3,0,1,4,9,0,13,1,32,1,48,0,3,0,1,4,9,0,14,0,52,2,80,0,3,
++0,1,4,9,1,0,0,12,2,132,0,3,0,1,4,9,1,11,0,16,2,144,0,3,0,1,4,9,1,22,0,12,2,160,0,3,0,1,4,9,
++1,23,0,10,2,172,0,67,0,111,0,112,0,121,0,114,0,105,0,103,0,104,0,116,0,32,0,50,0,48,0,49,0,48,0,32,0,84,0,104,
++0,101,0,32,0,74,0,111,0,115,0,101,0,102,0,105,0,110,0,32,0,83,0,97,0,110,0,115,0,32,0,80,0,114,0,111,0,106,0,101,
++0,99,0,116,0,32,0,65,0,117,0,116,0,104,0,111,0,114,0,115,0,32,0,40,0,104,0,116,0,116,0,112,0,115,0,58,0,47,0,47,
++0,103,0,105,0,116,0,104,0,117,0,98,0,46,0,99,0,111,0,109,0,47,0,84,0,104,0,111,0,109,0,97,0,115,0,74,0,111,0,99,
++0,107,0,105,0,110,0,47,0,74,0,111,0,115,0,101,0,102,0,105,0,110,0,83,0,97,0,110,0,115,0,70,0,111,0,110,0,116,0,45,
++0,109,0,97,0,115,0,116,0,101,0,114,0,41,0,44,0,32,0,119,0,105,0,116,0,104,0,32,0,82,0,101,0,115,0,101,0,114,0,118,
++0,101,0,100,0,32,0,70,0,111,0,110,0,116,0,32,0,78,0,97,0,109,0,101,0,32,0,34,0,74,0,111,0,115,0,101,0,102,0,105,
++0,110,0,32,0,83,0,97,0,110,0,115,0,34,0,46,0,82,0,101,0,103,0,117,0,108,0,97,0,114,0,84,0,104,0,105,0,115,0,32,
++0,70,0,111,0,110,0,116,0,32,0,83,0,111,0,102,0,116,0,119,0,97,0,114,0,101,0,32,0,105,0,115,0,32,0,108,0,105,0,99,
++0,101,0,110,0,115,0,101,0,100,0,32,0,117,0,110,0,100,0,101,0,114,0,32,0,116,0,104,0,101,0,32,0,83,0,73,0,76,0,32,
++0,79,0,112,0,101,0,110,0,32,0,70,0,111,0,110,0,116,0,32,0,76,0,105,0,99,0,101,0,110,0,115,0,101,0,44,0,32,0,86,
++0,101,0,114,0,115,0,105,0,111,0,110,0,32,0,49,0,46,0,49,0,46,0,32,0,84,0,104,0,105,0,115,0,32,0,108,0,105,0,99,
++0,101,0,110,0,115,0,101,0,32,0,105,0,115,0,32,0,97,0,118,0,97,0,105,0,108,0,97,0,98,0,108,0,101,0,32,0,119,0,105,
++0,116,0,104,0,32,0,97,0,32,0,70,0,65,0,81,0,32,0,97,0,116,0,58,0,32,0,104,0,116,0,116,0,112,0,58,0,47,0,47,
++0,115,0,99,0,114,0,105,0,112,0,116,0,115,0,46,0,115,0,105,0,108,0,46,0,111,0,114,0,103,0,47,0,79,0,70,0,76,0,104,
++0,116,0,116,0,112,0,58,0,47,0,47,0,115,0,99,0,114,0,105,0,112,0,116,0,115,0,46,0,115,0,105,0,108,0,46,0,111,0,114,
++0,103,0,47,0,79,0,70,0,76,0,87,0,101,0,105,0,103,0,104,0,116,0,83,0,101,0,109,0,105,0,66,0,111,0,108,0,100,0,73,
++0,116,0,97,0,108,0,105,0,99,0,82,0,111,0,109,0,97,0,110,0,3,0,0,0,0,0,0,255,156,0,50,0,0,0,0,0,0,0,0,
++0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,1,255,255,0,15,0,1,0,0,0,12,0,0,0,0,0,0,0,2,0,25,0,1,0,1,
++0,1,0,8,0,10,0,1,0,12,0,12,0,1,0,14,0,14,0,1,0,19,0,22,0,1,0,27,0,31,0,1,0,33,0,33,0,1,0,38,
++0,38,0,1,0,40,0,46,0,1,0,51,0,54,0,1,0,56,0,57,0,1,0,64,0,66,0,1,0,68,0,68,0,1,0,70,0,70,0,1,
++0,75,0,78,0,1,0,86,0,89,0,1,0,91,0,91,0,1,0,96,0,96,0,1,0,98,0,98,0,1,0,100,0,102,0,1,0,104,0,105,
++0,1,0,110,0,113,0,1,0,116,0,116,0,1,0,176,0,176,0,1,0,186,0,186,0,1,0,0,0,1,0,0,0,10,0,36,0,50,0,2,
++68,70,76,84,0,14,108,97,116,110,0,14,0,4,0,0,0,0,255,255,0,1,0,0,0,1,107,101,114,110,0,8,0,0,0,1,0,0,0,1,
++0,4,0,2,0,8,0,2,0,10,17,166,0,1,0,154,0,4,0,0,0,72,1,46,1,112,1,112,1,112,1,112,1,112,1,112,1,138,1,192,
++2,66,5,138,2,108,3,2,3,68,10,222,3,202,3,232,4,134,4,200,5,58,5,138,5,138,5,138,5,138,5,108,5,138,5,164,5,238,6,0,
++6,10,6,176,6,202,7,32,7,82,7,120,7,134,8,28,8,134,8,156,9,18,9,184,10,50,10,56,10,222,11,88,11,250,12,16,12,154,13,60,
++13,162,14,24,14,46,14,46,14,52,14,62,14,72,14,102,15,12,15,162,15,196,15,230,16,108,16,130,16,130,16,148,17,26,17,32,17,42,17,76,
++17,82,17,88,17,114,0,1,0,72,0,1,0,2,0,3,0,4,0,5,0,6,0,7,0,9,0,10,0,12,0,13,0,14,0,19,0,20,0,21,
++0,27,0,28,0,29,0,31,0,33,0,34,0,35,0,36,0,37,0,38,0,39,0,40,0,41,0,42,0,43,0,44,0,45,0,46,0,51,0,52,
++0,53,0,54,0,55,0,56,0,57,0,62,0,64,0,65,0,66,0,70,0,75,0,76,0,77,0,80,0,86,0,88,0,89,0,90,0,91,0,96,
++0,101,0,102,0,104,0,110,0,111,0,112,0,113,0,114,0,115,0,116,0,121,0,122,0,126,0,128,0,131,0,146,0,176,0,16,0,10,255,213,
++0,20,255,228,0,33,255,213,0,42,255,217,0,45,255,198,0,46,255,236,0,51,255,154,0,54,255,161,0,57,0,0,0,65,0,0,0,75,255,244,
++0,102,0,0,0,105,0,0,0,110,255,216,0,111,255,232,0,116,0,0,0,6,0,46,255,236,0,54,255,161,0,65,0,0,0,75,0,0,0,111,
++0,0,0,116,0,0,0,13,0,1,255,236,0,2,255,236,0,3,255,236,0,4,255,236,0,5,255,236,0,6,255,236,0,7,255,236,0,8,255,233,
++0,56,255,241,0,57,0,0,0,65,0,0,0,75,0,0,0,111,255,248,0,32,0,8,255,241,0,57,0,0,0,58,0,0,0,59,0,0,0,60,
++0,0,0,61,0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,0,0,0,71,0,0,0,72,
++0,0,0,73,0,0,0,74,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,0,0,0,93,0,0,0,94,
++0,0,0,95,0,0,0,97,0,0,0,100,0,0,0,101,0,0,0,102,0,0,0,105,0,0,0,111,0,0,0,10,0,1,255,213,0,8,255,194,
++0,51,255,217,0,53,255,221,0,54,255,217,0,56,255,233,0,57,0,0,0,65,0,0,0,105,0,0,0,111,0,0,0,37,0,57,0,0,0,58,
++0,0,0,59,0,0,0,60,0,0,0,61,0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,
++0,0,0,71,0,0,0,72,0,0,0,73,0,0,0,74,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,
++0,0,0,93,0,0,0,94,0,0,0,95,0,0,0,97,0,0,0,100,0,0,0,101,0,0,0,102,0,0,0,105,0,0,0,110,0,0,0,111,
++0,0,0,112,0,0,0,113,0,0,0,114,0,0,0,115,0,0,0,116,0,0,0,16,0,1,255,188,0,2,255,188,0,3,255,188,0,4,255,188,
++0,5,255,188,0,6,255,188,0,7,255,188,0,8,255,153,0,27,255,213,0,57,255,208,0,65,0,0,0,75,255,248,0,78,255,245,0,84,255,245,
++0,102,255,241,0,105,255,236,0,33,0,52,255,221,0,54,255,230,0,55,255,250,0,57,0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,
++0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,0,0,0,71,0,0,0,72,0,0,0,73,
++0,0,0,74,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,0,0,0,93,0,0,0,94,0,0,0,95,
++0,0,0,97,0,0,0,100,0,0,0,101,0,0,0,105,0,0,0,111,0,0,0,7,0,1,255,241,0,2,255,241,0,3,255,241,0,4,255,241,
++0,5,255,241,0,6,255,241,0,7,255,241,0,39,0,10,255,221,0,11,255,221,0,20,255,221,0,33,255,221,0,34,255,221,0,35,255,221,0,36,
++255,221,0,37,255,221,0,39,255,221,0,42,255,221,0,57,255,240,0,58,255,244,0,59,255,244,0,60,255,244,0,61,255,244,0,62,255,244,0,63,
++255,244,0,65,0,0,0,66,255,244,0,67,255,244,0,68,255,244,0,70,255,244,0,71,255,244,0,72,255,244,0,73,255,244,0,74,255,244,0,76,
++255,244,0,91,255,244,0,92,255,244,0,93,255,244,0,94,255,244,0,95,255,244,0,97,255,244,0,100,255,244,0,110,255,209,0,111,255,224,0,113,
++255,209,0,114,255,209,0,115,255,209,0,16,0,10,255,240,0,11,255,240,0,20,255,240,0,33,255,240,0,34,255,240,0,35,255,240,0,36,255,240,
++0,37,255,240,0,39,255,240,0,42,255,240,0,45,255,176,0,52,255,169,0,54,255,162,0,57,0,0,0,65,0,0,0,105,0,0,0,28,0,57,
++0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,0,0,0,62,0,0,0,63,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,
++0,0,0,71,0,0,0,72,0,0,0,73,0,0,0,74,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,
++0,0,0,93,0,0,0,94,0,0,0,95,0,0,0,97,0,0,0,100,0,0,0,101,0,0,0,105,0,0,0,12,0,1,255,213,0,8,255,194,
++0,45,255,228,0,53,255,221,0,54,255,191,0,56,255,233,0,57,0,0,0,65,0,0,0,102,0,0,0,105,0,0,0,110,0,0,0,111,0,0,
++0,7,0,1,255,217,0,2,255,217,0,3,255,217,0,4,255,217,0,5,255,217,0,6,255,217,0,7,255,217,0,6,0,1,255,213,0,8,255,194,
++0,53,255,221,0,54,255,217,0,56,255,233,0,65,0,0,0,18,0,1,255,184,0,2,255,184,0,3,255,184,0,4,255,184,0,5,255,184,0,6,
++255,184,0,7,255,184,0,8,255,178,0,54,255,232,0,56,255,225,0,57,0,0,0,65,0,0,0,102,0,0,0,105,0,0,0,123,255,245,0,141,
++255,161,0,142,255,161,0,146,255,161,0,4,0,8,255,178,0,56,255,225,0,65,0,0,0,123,255,245,0,2,0,51,255,194,0,52,255,201,0,41,
++0,10,255,236,0,11,255,236,0,20,255,236,0,33,255,236,0,34,255,236,0,35,255,236,0,36,255,236,0,37,255,236,0,39,255,236,0,42,255,236,
++0,45,255,244,0,54,255,209,0,57,0,0,0,58,255,240,0,59,255,240,0,60,255,240,0,61,255,240,0,62,255,240,0,63,255,240,0,65,0,0,
++0,66,255,240,0,67,255,240,0,68,255,240,0,70,255,240,0,71,255,240,0,72,255,240,0,73,255,240,0,74,255,240,0,75,0,0,0,76,255,240,
++0,91,255,240,0,92,255,240,0,93,255,240,0,94,255,240,0,95,255,240,0,96,0,0,0,97,255,240,0,100,255,240,0,102,0,0,0,105,0,0,
++0,111,255,236,0,6,0,57,0,0,0,65,0,0,0,75,0,0,0,105,0,0,0,110,255,240,0,111,255,240,0,21,0,1,255,198,0,8,255,209,
++0,10,255,228,0,11,255,228,0,20,255,228,0,33,255,228,0,34,255,228,0,35,255,228,0,36,255,228,0,37,255,228,0,39,255,228,0,42,255,228,
++0,57,255,152,0,65,0,0,0,78,255,243,0,110,255,185,0,111,255,174,0,116,255,178,0,141,255,191,0,142,255,191,0,146,255,191,0,12,0,1,
++255,241,0,2,255,241,0,3,255,241,0,4,255,241,0,5,255,241,0,6,255,241,0,7,255,241,0,57,0,0,0,65,0,0,0,102,0,0,0,110,
++0,0,0,111,0,0,0,9,0,1,255,161,0,8,255,155,0,27,255,241,0,57,255,138,0,65,0,0,0,78,255,248,0,104,255,251,0,105,255,170,
++0,110,0,0,0,3,0,8,255,186,0,27,255,233,0,78,255,248,0,37,0,10,255,221,0,11,255,221,0,20,255,221,0,33,255,221,0,34,255,221,
++0,35,255,221,0,36,255,221,0,37,255,221,0,39,255,221,0,42,255,221,0,57,0,0,0,58,255,240,0,59,255,240,0,60,255,240,0,61,255,240,
++0,62,255,240,0,63,255,240,0,66,255,240,0,67,255,240,0,68,255,240,0,70,255,240,0,71,255,240,0,72,255,240,0,73,255,240,0,74,255,240,
++0,76,255,240,0,91,255,240,0,92,255,240,0,93,255,240,0,94,255,240,0,95,255,240,0,97,255,240,0,100,255,240,0,110,0,0,0,113,255,244,
++0,114,255,244,0,115,255,244,0,26,0,1,255,154,0,2,255,154,0,3,255,154,0,4,255,154,0,5,255,154,0,6,255,154,0,7,255,154,0,8,
++255,155,0,10,255,191,0,11,255,191,0,20,255,191,0,33,255,191,0,34,255,191,0,35,255,191,0,36,255,191,0,37,255,191,0,39,255,191,0,42,
++255,191,0,44,255,226,0,57,255,164,0,65,0,0,0,98,255,156,0,102,255,168,0,104,255,243,0,105,255,177,0,110,255,196,0,5,0,8,255,155,
++0,44,0,0,0,65,0,0,0,98,255,156,0,104,255,243,0,29,0,57,0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,0,0,0,62,
++0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,0,0,0,71,0,0,0,72,0,0,0,73,0,0,0,74,
++0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,0,0,0,93,0,0,0,94,0,0,0,95,0,0,0,97,
++0,0,0,100,0,0,0,101,0,0,0,105,0,0,0,41,0,57,0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,0,0,0,62,0,0,
++0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,0,0,0,71,0,0,0,72,0,0,0,73,0,0,0,74,0,0,
++0,75,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,0,0,0,93,0,0,0,94,0,0,0,95,0,0,
++0,97,0,0,0,100,0,0,0,101,0,0,0,102,0,0,0,105,0,0,0,110,0,0,0,111,0,0,0,112,0,0,0,113,0,0,0,114,0,0,
++0,115,0,0,0,116,0,0,0,141,0,0,0,142,0,0,0,146,0,0,0,30,0,57,0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,
++0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,0,0,0,71,0,0,0,72,0,0,0,73,
++0,0,0,74,0,0,0,75,0,0,0,76,0,0,0,91,0,0,0,92,0,0,0,93,0,0,0,94,0,0,0,95,0,0,0,97,0,0,0,100,
++0,0,0,102,0,0,0,110,0,0,0,113,0,0,0,114,0,0,0,115,0,0,0,1,0,65,0,0,0,41,0,57,0,0,0,58,0,0,0,59,
++0,0,0,60,0,0,0,61,0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,0,0,0,71,
++0,0,0,72,0,0,0,73,0,0,0,74,0,0,0,75,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,
++0,0,0,93,0,0,0,94,0,0,0,95,0,0,0,97,0,0,0,100,0,0,0,101,0,0,0,102,0,0,0,105,0,0,0,110,255,238,0,111,
++255,238,0,112,255,238,0,113,0,0,0,114,0,0,0,115,0,0,0,116,0,0,0,141,0,0,0,142,0,0,0,146,0,0,0,30,0,57,0,0,
++0,58,0,0,0,59,0,0,0,60,0,0,0,61,0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,
++0,70,0,0,0,71,0,0,0,72,0,0,0,73,0,0,0,74,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,
++0,92,0,0,0,93,0,0,0,94,0,0,0,95,0,0,0,97,0,0,0,100,0,0,0,101,0,0,0,102,0,0,0,105,0,0,0,40,0,57,
++0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,
++0,0,0,70,0,0,0,71,0,0,0,72,0,0,0,73,0,0,0,74,0,0,0,75,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,
++0,0,0,91,0,0,0,92,0,0,0,93,0,0,0,94,0,0,0,95,0,0,0,97,0,0,0,100,0,0,0,101,0,0,0,102,0,0,0,105,
++0,0,0,110,255,239,0,111,255,243,0,112,255,243,0,113,0,0,0,114,0,0,0,115,0,0,0,141,0,0,0,142,0,0,0,146,0,0,0,5,
++0,57,255,228,0,65,0,0,0,75,0,0,0,105,0,0,0,110,0,0,0,34,0,57,0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,
++0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,0,0,0,71,0,0,0,72,0,0,0,73,
++0,0,0,74,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,0,0,0,93,0,0,0,94,0,0,0,95,
++0,0,0,97,0,0,0,100,0,0,0,101,0,0,0,102,0,0,0,105,0,0,0,111,0,0,0,141,0,0,0,142,0,0,0,146,0,0,0,40,
++0,57,0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,
++0,68,0,0,0,70,0,0,0,71,0,0,0,72,0,0,0,73,0,0,0,74,0,0,0,75,0,0,0,76,0,0,0,88,0,0,0,89,0,0,
++0,90,0,0,0,91,0,0,0,92,0,0,0,93,0,0,0,94,0,0,0,95,0,0,0,96,0,0,0,97,0,0,0,100,0,0,0,101,0,0,
++0,102,0,0,0,105,0,0,0,110,0,0,0,111,0,0,0,113,0,0,0,114,0,0,0,115,0,0,0,141,0,0,0,142,0,0,0,146,0,0,
++0,25,0,57,0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,
++0,0,0,68,0,0,0,70,0,0,0,71,0,0,0,72,0,0,0,73,0,0,0,74,0,0,0,76,0,0,0,91,0,0,0,92,0,0,0,93,
++0,0,0,94,0,0,0,95,0,0,0,97,0,0,0,100,0,0,0,102,0,0,0,29,0,57,255,248,0,58,255,243,0,59,255,243,0,60,255,243,
++0,61,255,243,0,62,255,243,0,63,255,243,0,65,0,0,0,66,255,243,0,67,255,243,0,68,255,243,0,70,255,243,0,71,255,243,0,72,255,243,
++0,73,255,243,0,74,255,243,0,76,255,243,0,91,255,243,0,92,255,243,0,93,255,243,0,94,255,243,0,95,255,243,0,97,255,243,0,100,255,243,
++0,102,0,0,0,105,0,0,0,110,0,0,0,111,0,0,0,146,0,0,0,5,0,110,255,255,0,111,255,255,0,113,255,255,0,114,255,255,0,115,
++255,255,0,1,0,116,0,0,0,2,0,57,0,0,0,66,0,0,0,2,0,65,0,0,0,102,0,0,0,7,0,57,255,244,0,65,0,0,0,102,
++0,0,0,105,0,0,0,110,0,0,0,111,0,0,0,146,255,214,0,41,0,57,0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,0,0,
++0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,0,0,0,71,0,0,0,72,0,0,0,73,0,0,
++0,74,0,0,0,75,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,0,0,0,93,0,0,0,94,0,0,
++0,95,0,0,0,96,0,0,0,97,0,0,0,100,0,0,0,101,0,0,0,102,0,0,0,105,0,0,0,110,0,0,0,111,0,0,0,113,0,0,
++0,114,0,0,0,115,0,0,0,116,0,0,0,141,0,0,0,142,0,0,0,146,0,0,0,37,0,57,0,0,0,58,0,0,0,59,0,0,0,60,
++0,0,0,61,0,0,0,62,0,0,0,63,0,0,0,65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,0,0,0,71,0,0,0,72,
++0,0,0,73,0,0,0,74,0,0,0,75,0,0,0,76,0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,0,0,0,93,
++0,0,0,94,0,0,0,95,0,0,0,97,0,0,0,100,0,0,0,101,0,0,0,102,0,0,0,105,0,0,0,110,0,0,0,111,0,0,0,113,
++0,0,0,114,0,0,0,115,0,0,0,116,0,0,0,8,0,57,255,238,0,65,0,0,0,75,0,0,0,102,0,0,0,105,0,0,0,110,0,0,
++0,116,0,0,0,146,0,0,0,8,0,57,255,240,0,65,0,0,0,75,0,0,0,102,0,0,0,105,0,0,0,110,0,0,0,116,0,0,0,146,
++0,0,0,33,0,57,0,0,0,58,255,248,0,59,255,248,0,60,255,248,0,61,255,248,0,62,255,248,0,63,255,248,0,65,0,0,0,66,255,248,
++0,67,255,248,0,68,255,248,0,70,255,248,0,71,255,248,0,72,255,248,0,73,255,248,0,74,255,248,0,76,255,248,0,88,0,0,0,89,0,0,
++0,90,0,0,0,91,255,248,0,92,255,248,0,93,255,248,0,94,255,248,0,95,255,248,0,97,255,248,0,100,255,248,0,101,0,0,0,105,0,0,
++0,110,0,0,0,113,0,0,0,114,0,0,0,115,0,0,0,5,0,57,255,240,0,65,0,0,0,75,0,0,0,91,255,240,0,116,0,0,0,4,
++0,57,255,240,0,65,0,0,0,75,0,0,0,116,0,0,0,33,0,57,0,0,0,58,0,0,0,59,0,0,0,60,0,0,0,61,0,0,0,62,
++0,0,0,63,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0,70,0,0,0,71,0,0,0,72,0,0,0,73,0,0,0,74,0,0,0,76,
++0,0,0,88,0,0,0,89,0,0,0,90,0,0,0,91,0,0,0,92,0,0,0,93,0,0,0,94,0,0,0,95,0,0,0,97,0,0,0,100,
++0,0,0,101,0,0,0,102,0,0,0,105,0,0,0,110,0,0,0,113,0,0,0,114,0,0,0,115,0,0,0,1,0,123,255,251,0,2,0,121,
++255,241,0,122,255,233,0,8,0,123,255,174,0,125,255,251,0,128,255,251,0,172,255,201,0,173,255,221,0,175,255,209,0,191,255,233,0,192,255,218,
++0,1,0,123,255,208,0,1,0,123,255,194,0,6,0,45,255,191,0,51,255,151,0,52,255,156,0,54,255,154,0,55,255,154,0,123,255,245,0,10,
++0,121,255,233,0,122,255,241,0,123,255,201,0,124,255,233,0,125,255,225,0,128,255,233,0,172,255,201,0,173,255,217,0,175,255,217,0,192,255,225,
++0,2,2,112,0,4,0,0,2,200,3,62,0,19,0,16,0,0,0,0,0,0,255,212,0,0,0,0,255,248,0,0,255,245,255,200,0,0,0,0,
++255,209,255,248,0,0,255,240,0,0,0,0,0,0,0,0,0,0,255,242,0,0,0,0,0,0,0,0,255,242,0,0,0,0,0,0,0,0,255,244,
++0,0,255,244,255,212,0,0,255,238,255,226,255,159,0,0,255,193,255,157,0,0,0,0,255,177,0,0,0,0,0,0,0,0,0,0,0,0,255,238,
++0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,244,0,0,0,0,0,0,0,0,0,0,0,0,
++0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,148,255,245,255,151,0,0,0,0,0,0,255,184,0,0,0,0,0,0,255,154,
++0,0,0,0,0,0,0,0,0,0,0,0,255,246,0,0,0,0,255,230,255,241,0,0,255,235,255,206,0,0,0,0,255,225,0,0,0,0,0,0,
++0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,253,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,152,255,245,255,193,
++0,0,255,156,0,0,255,196,0,0,0,0,0,0,255,235,0,0,0,0,255,172,0,0,0,0,255,164,255,201,255,161,0,0,255,198,0,0,255,206,
++0,0,0,0,0,0,255,156,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,239,0,0,0,0,0,0,0,0,0,0,0,0,
++0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,228,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
++0,0,0,0,0,0,0,0,0,0,0,0,255,225,0,0,0,0,255,237,0,0,0,0,255,225,255,241,0,0,0,0,0,0,255,208,255,247,255,235,
++0,0,255,231,0,0,255,243,0,0,0,0,0,0,255,230,0,0,0,0,0,0,0,0,0,0,0,0,255,246,0,0,0,0,0,0,0,0,0,0,
++0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,240,0,0,0,0,0,0,255,230,0,0,0,0,255,230,0,0,0,0,
++255,112,0,0,0,0,0,0,0,0,255,138,255,208,255,178,0,0,255,172,0,0,255,174,0,0,0,0,0,0,255,151,0,0,0,0,255,176,0,0,
++0,0,255,231,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,237,0,0,0,0,
++0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,14,0,1,0,7,0,0,0,9,0,9,0,7,
++0,12,0,13,0,8,0,19,0,19,0,10,0,28,0,29,0,11,0,33,0,37,0,13,0,39,0,41,0,18,0,43,0,52,0,21,0,54,0,55,
++0,31,0,75,0,75,0,33,0,89,0,99,0,34,0,101,0,101,0,45,0,110,0,111,0,46,0,113,0,115,0,48,0,2,0,19,0,1,0,7,
++0,2,0,9,0,9,0,12,0,19,0,19,0,13,0,28,0,28,0,14,0,29,0,29,0,15,0,40,0,41,0,11,0,43,0,43,0,6,0,44,
++0,44,0,7,0,45,0,45,0,8,0,46,0,50,0,3,0,51,0,51,0,16,0,52,0,52,0,9,0,54,0,55,0,5,0,75,0,75,0,17,
++0,89,0,90,0,10,0,91,0,99,0,1,0,101,0,101,0,18,0,110,0,111,0,4,0,113,0,115,0,4,0,2,0,29,0,1,0,7,0,3,
++0,10,0,11,0,2,0,20,0,20,0,2,0,33,0,37,0,2,0,39,0,39,0,2,0,42,0,42,0,2,0,45,0,45,0,8,0,46,0,50,
++0,4,0,51,0,51,0,12,0,52,0,52,0,9,0,53,0,53,0,13,0,54,0,55,0,6,0,57,0,63,0,1,0,66,0,68,0,1,0,70,
++0,74,0,1,0,76,0,76,0,1,0,88,0,90,0,7,0,91,0,95,0,1,0,97,0,97,0,1,0,100,0,100,0,1,0,101,0,101,0,7,
++0,102,0,102,0,14,0,105,0,105,0,7,0,110,0,110,0,5,0,111,0,111,0,10,0,112,0,112,0,15,0,113,0,115,0,5,0,141,0,142,
++0,11,0,146,0,146,0,11,0,1,0,0,0,10,0,38,0,40,0,2,68,70,76,84,0,14,108,97,116,110,0,24,0,4,0,0,0,0,255,255,
++0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,1,0,8,0,2,0,0,0,20,0,2,0,0,0,36,0,2,119,103,104,116,1,0,0,0,
++105,116,97,108,1,22,0,1,0,4,0,16,0,1,0,0,0,0,1,11,2,88,0,0,0,3,0,1,0,2,1,23,0,0,0,0,0,1,0,0,
++};
+diff --git a/nxnative/dm/gfx/tools/shader_split.py b/nxnative/dm/gfx/tools/shader_split.py
+index aef5cf9..9385ba6 100644
+--- a/nxnative/dm/gfx/tools/shader_split.py
++++ b/nxnative/dm/gfx/tools/shader_split.py
+@@ -2161,15 +2161,18 @@ def ue3_dnbc_shaders(d, label):
+     return out
+ 
+ def vengeance_cache(d):
+-    """The Vengeance engine's shader cache (BioShock Remastered, shadercache.nx), decoded: u32 version 13, u32 block count, then per block u32 stored size and a zlib stream of 32 KiB. None = another file"""
+-    if len(d) < 14 or d[:4] != b'\r\0\0\0' or d[12:13] != b'\x78': return None
++    """The Vengeance engine's shader cache (shadercache.nx), decoded: u32 version, u32 block count, then per block u32 stored size and a zlib stream of 32 KiB (version 13, BioShock
++    Remastered); version 28 (BioShock 2 Remastered, also startupshadercache.nx) has the decoded size between the two. None = another file"""
++    ver = struct.unpack_from('<I', d)[0] if len(d) >= 18 else 0; h = {13: 4, 28: 8}.get(ver)
++    if not h or d[8 + h] != 0x78: return None
+     n, o, out = struct.unpack_from('<I', d, 4)[0], 8, []
+     for i in range(n):
+-        if o + 4 > len(d): red(f'shadercache.nx: block {i} of {n} is past the end')
++        if o + h > len(d): red(f'shadercache.nx: block {i} of {n} is past the end')
+         size = struct.unpack_from('<I', d, o)[0]
+-        try: out.append(zlib.decompress(d[o + 4:o + 4 + size]))
++        try: out.append(zlib.decompress(d[o + h:o + h + size]))
+         except zlib.error as e: red(f'shadercache.nx: block {i}: {e}')
+-        o += 4 + size
++        if h == 8 and len(out[-1]) != struct.unpack_from('<I', d, o + 4)[0]: red(f'shadercache.nx: block {i}: {len(out[-1])} bytes, not the size in its header')
++        o += h + size
+     if o != len(d): red(f'shadercache.nx: {len(d) - o} bytes after the last block')
+     return b''.join(out)
+ 
+@@ -2486,12 +2489,12 @@ def scan_file(args):
+     if head[:12] == b'BMSG' + struct.pack('<II', 727, 78):   # (ue3.DNBC_CACHE)
+         with open(path, 'rb') as f: found = ue3_dnbc_shaders(f.read(), '/' + rel)
+         return rel, uniq_keys(found), var_pairs(found), {}
+-    if os.path.basename(path).lower() == 'shadercache.nx':
++    if os.path.basename(path).lower() in ('shadercache.nx', 'startupshadercache.nx'):
+         with open(path, 'rb') as f: body = vengeance_cache(f.read())
+         if body is not None:
+             found = vengeance_shaders(body, '/' + rel)
+             return rel, uniq_keys(found), var_pairs(found), {}
+-    if head[:8] == b'\xc1\x83\x2a\x9e' + struct.pack('<HH', 142, 56): return rel, {}, set(), {}   # a Vengeance package (Unreal 2.5): its shaders are all in shadercache.nx
++    if head[:8] in (b'\xc1\x83\x2a\x9e' + struct.pack('<HH', *v) for v in ((142, 56), (143, 59))): return rel, {}, set(), {}   # a Vengeance package (Unreal 2.5): its shaders are all in shadercache.nx
+     if head[:4] == b'\xc1\x83\x2a\x9e':
+         import ue3
+         try: body = ue3.lz4_body(path)
+diff --git a/nxnative/dm/host/dm_pacing.c b/nxnative/dm/host/dm_pacing.c
+index 9052116..8c14d40 100644
+--- a/nxnative/dm/host/dm_pacing.c
++++ b/nxnative/dm/host/dm_pacing.c
+@@ -39,8 +39,10 @@ int dm_pacing_adaptive(int *explicit_set) {
+     return !(e && !atoi(e));
+ }
+ 
++int g_dm_load = -1;   // whether the GPU's work on the game's frame fills the 120 Hz screen's time (hle_vengeance.c vg_dynres): 0 it fits, 1 no longer, 2 nor at the smallest picture; -1 not measured. Auto frame generation switches on by it
+ int dm_pacing_pin(void) {
+     const char *e = getenv("DM_FPS_PIN"), *g = getenv("DM_VK_FRAMEGEN"); int v = e ? atoi(e) : 0, m = g ? atoi(g) : 0; if (v != 120 && v != 60 && v != 40 && v != 30 && v != DM_PACING_UNCAPPED) v = 0;
++    if (m == 5) return v && v < 120 ? v : 120;   // Auto: the game fills the display itself as far as it can
+     const char *f = getenv("DM_VK_FRAMEGEN_FREE");
+     if (m >= 2 && m <= 4 && !(v && f && atoi(f))) { int most = 120 / m; if (!v || v > most) v = most; }   // frame generation (gfx_vk_framegen.inc): the game at a rate whose multiple a 120 Hz display shows
+     return v;
+diff --git a/nxnative/dm/host/hle_fs.c b/nxnative/dm/host/hle_fs.c
+index 2a063a8..d384b92 100644
+--- a/nxnative/dm/host/hle_fs.c
++++ b/nxnative/dm/host/hle_fs.c
+@@ -632,15 +632,15 @@ HLE_FORCE("_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE", "fsp-srv; save d
+     (void)uid; if (size) *size = 256 << 20; if (journal) *journal = 256 << 20; return RES_OK;
+ }
+ // The largest save data the game may extend to (Octopath Traveler 0, SDK 19: Unreal's save system asks before its first save, about 13 minutes in; the SDK's version read the fsp-srv
+-// object the host never made, SIGSEGV at GetSaveDataSizeMax+0xbc), the size of a cache storage and the free space of a mount: the same 256 MB the save data size reports, more than a game asks for
++// object the host never made, SIGSEGV at GetSaveDataSizeMax+0xbc), the size of a cache storage: the same 256 MB the save data size reports, more than a game asks for; the free space of a mount: twice that
+ HLE_FORCE("_ZN2nn2fs18GetSaveDataSizeMaxEPlS1_", "fsp-srv; largest save data size: 256 MB data + 256 MB journal", Result, h_fs_SaveSizeMax, int64_t *size, int64_t *journal) {
+     if (size) *size = 256 << 20; if (journal) *journal = 256 << 20; return RES_OK;
+ }
+ HLE_FORCE("_ZN2nn2fs19GetCacheStorageSizeEPlS1_i", "fsp-srv; cache storage size: 256 MB data + 256 MB journal", Result, h_fs_CacheSize, int64_t *size, int64_t *journal, int index) {
+     (void)index; if (size) *size = 256 << 20; if (journal) *journal = 256 << 20; return RES_OK;
+ }
+-HLE_FORCE("_ZN2nn2fs16GetFreeSpaceSizeEPlPKc", "fsp-srv; free space of a mount: 256 MB (the host directory has no size limit of its own)", Result, h_fs_FreeSpace, int64_t *out, const char *path) {
+-    (void)path; if (out) *out = 256 << 20; return RES_OK;
++HLE_FORCE("_ZN2nn2fs16GetFreeSpaceSizeEPlPKc", "fsp-srv; free space of a mount: 512 MB (the host directory has no size limit of its own)", Result, h_fs_FreeSpace, int64_t *out, const char *path) {
++    (void)path; if (out) *out = 512 << 20; return RES_OK;   // more than the journal above: BioShock 2 takes the journal's size off it (main+0x390a0) and refused to save with 0 left
+ }
+ HLE_FORCE("_ZN2nn2fs14ExtendSaveDataERKNS_7account3UidEll", "fsp-srv; extend save data: the host directory has no size limit", Result, h_fs_ExtendSave, const void *uid, int64_t size, int64_t journal) {
+     (void)uid; LOG("fs extend save data to %lld bytes (journal %lld): nothing to do", (long long)size, (long long)journal); return RES_OK;
+diff --git a/nxnative/dm/host/hle_vengeance.c b/nxnative/dm/host/hle_vengeance.c
+index e594374..bd0b1b0 100644
+--- a/nxnative/dm/host/hle_vengeance.c
++++ b/nxnative/dm/host/hle_vengeance.c
+@@ -1,32 +1,40 @@
+-// BioShock Remastered (the Vengeance engine, Unreal Engine 2.5; the Switch release 1.0.27473): the pause menu's graphics, field of view, resolution and aspect ratio rows, on the same env
+-// keys as BioShock Infinite's (hle_ue3.c, whose functions do nothing for this build). All of it is the game's own: its options for PC are still in the code, only never shown on Switch.
+-//   *(main+0x2b9c710) + 0x78 = the client, + 0x68 = its list of viewports, the first one's + 0x110 = the render options (one int a switch), + 0x108 = the window's options
++// The Vengeance engine (Unreal Engine 2.5) on Switch, BioShock Remastered (1.0.27473) and BioShock 2 Remastered (1.0.3, 27490): the pause menu's graphics, field of view, resolution and
++// aspect ratio rows, on the same env keys as BioShock Infinite's (hle_ue3.c, whose functions do nothing for these builds). All of it is the games' own: their options for PC are still in the
++// code, only never shown on Switch.
++//   engine (a pointer in main) + 0x78 = the client, + 0x68 = its list of viewports; the first one holds the render options (one int a switch), the window's options and the input object
+ #include "hle.h"
+ #include <stdatomic.h>
+ #include <math.h>
+ #include <stdio.h>
+-#define VG_BUILD "0201a62eae00999730fd53af2bf2533d"
++// Where each game has them. Offsets in main (engine, names: got = through a pointer in its GOT), in the viewport (cfg, win, in), in those objects, and the switches' places in the render
++// options: shadow scale, ripples, FXAA, bloom, reflections, fine post effects, distortion, detailed shaders, shadow maps (the order of vg_switches)
++static const struct vg { char build[33]; uint8_t two; uint32_t engine, names, cfg, win, in, fov, ctx; uint16_t sw[9]; } VG[] = {
++    {"0201a62eae00999730fd53af2bf2533d", 0, 0x2b9c710, 0x2b2f7b8, 0x110, 0x108, 0x100, 0x98, 0x91c, {0x10c, 0xb0, 0xc4, 0x84, 0x90, 0x9c, 0x98, 0x74, 0x8c}},
++    {"2b903cfb3911a67d743fa802f45f1018", 1, 0x17ac500, 0x17af4a8, 0x108, 0x100, 0xf8, 0x90, 0x918, {0x11c, 0xb8, 0x8c, 0x84, 0x94, 0xa0, 0x9c, 0x74, 0x90}}};   // (BioShock 2 keeps FXAA in the window's options: main+0x7d4e2c)
++static const struct vg *g_vg;   // this game's, NULL for any other
++static const struct vg *vg_of(const module_t *m) { if (!strcmp(m->name, "main")) for (size_t i = 0; i < sizeof VG / sizeof *VG; i++) if (!strcmp(m->build_id, VG[i].build)) return &VG[i]; return NULL; }
+ static uint8_t *vg_base(void) {
+-    static uint8_t *b; static int looked; if (!looked) { looked = 1; for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main") && !strcmp(g_mod[i].build_id, VG_BUILD)) b = g_mod[i].base; }
++    static uint8_t *b; static int looked; if (!looked) { looked = 1; for (int i = 0; i < g_nmod; i++) if (vg_of(&g_mod[i])) { g_vg = vg_of(&g_mod[i]); b = g_mod[i].base; } }
+     return b;
+ }
+ static uint8_t *at(uint8_t *p, uint32_t off) { uint8_t *q = NULL; if (p) memcpy(&q, p + off, 8); return q; }
+ static int num(const char *k, int none) { const char *e = getenv(k); return e && *e ? atoi(e) : none; }
+ // DM_UE3_GFX's bits (overlay_layout.h OV_GX_*; the rows' names for this game: ov_vg_label) and DM_SUN_SHADOWS, each on one or two of the options: off holds the low value there, on gives
+ // the game's own back
+-static void vg_switches(uint8_t *o) {
+-    static const struct { uint16_t off; uint8_t bit; float low; } F[] = {   // bit 8: DM_SUN_SHADOWS; low: 0, or a float
+-        {0x10c, 0, 0.4f},   // the shadow maps' texels per screen pixel, 0.8
+-        {0xb0, 1, 0},       // ripples in water
+-        {0xc4, 2, 0},       // FXAA
+-        {0x84, 3, 0}, {0x90, 4, 0},   // bloom; reflections drawn anew each frame
+-        {0x9c, 5, 0},       // the finer post effects
+-        {0x98, 6, 0}, {0x74, 7, 0},   // distortion; the detailed shaders
+-        {0x8c, 8, 0}};      // shadow maps
++static void vg_switches(uint8_t *cfg, uint8_t *win) {
++    static const struct { uint8_t bit; float low; } F[] = {   // bit 8: DM_SUN_SHADOWS; low: 0, or a float
++        {0, 0.4f},      // the shadow maps' texels per screen pixel, 0.8
++        {1, 0}, {2, 0}, // ripples in water; FXAA
++        {3, 0}, {4, 0}, // bloom; reflections drawn anew each frame
++        {5, 0},         // the finer post effects
++        {6, 0}, {7, 0}, // distortion; the detailed shaders
++        {8, 0}};        // shadow maps
+     enum { N = sizeof F / sizeof *F }; static int32_t old[N]; static uint8_t held[N]; static int last = -1; const char *g = getenv("DM_UE3_GFX"); if (!g || !*g) return;
+     int v = (atoi(g) & 255) | (num("DM_SUN_SHADOWS", 1) != 0) << 8;
+     for (int i = 0; i < N; i++) {
+-        _Atomic int32_t *f = (_Atomic int32_t *)(o + F[i].off); int32_t now = atomic_load(f), low = 0; if (F[i].low > 0) memcpy(&low, &F[i].low, 4);
++        uint8_t *o = g_vg->two && F[i].bit == 2 ? win : cfg; if (!o) continue;
++        float lowf = g_vg->two && !i ? 0.2f : F[i].low;   // (its shadow maps stop at 256 texels, so 0.4 changes little there)
++        _Atomic int32_t *f = (_Atomic int32_t *)(o + g_vg->sw[i]); int32_t now = atomic_load(f), low = 0; if (lowf > 0) memcpy(&low, &lowf, 4);
+         if (!(v >> F[i].bit & 1)) { if (now > low) { old[i] = now; held[i] = 1; atomic_store(f, low); } }   // (positive floats order as their bits)
+         else if (held[i]) { held[i] = 0; if (now == low) atomic_store(f, old[i]); }
+     }
+@@ -37,14 +45,20 @@ static double g_ratio = 16 / 9.0;
+ // DM_UE3_FOV: the window's options keep the horizontal angle in degrees (+0x98, 100 on Switch), and the camera's is multiplied by it / 75 (main+0xfdbfe8, at most 150), so aiming still zooms
+ // in; the weapon in the hand has its own. The game puts its number back every few frames, so its one reader reads a word of the host's instead: VG_WORD, in the page the module's
+ // variables end on (they end at main+0x2ba1b98). The engine keeps the angle across, whatever the shape: for another shape than 16:9 the number is made to keep the height
++//   BioShock 2: the same at main+0xe976c, from the window's options + 0x90. Its module leaves no room behind its variables, so its words are in the zeros after its read-only data
++//   (from main+0x152e654; only the code is sealed, loader.c seal_text)
+ #define VG_WORD 0x2ba1f00
++#define VG2_WORDS 0x152ef00   // the angle; + 8, + 12: the picture's width and height
++static uint32_t vg_adrp(uint32_t pc, uint32_t to, int reg) { uint32_t p = (to >> 12) - (pc >> 12); return 0x90000000 | (p & 3) << 29 | (p >> 2 & 0x7ffff) << 5 | (uint32_t)reg; }
++static int vg_is(module_t *m, uint32_t off, uint32_t want) { uint32_t v; memcpy(&v, m->base + off, 4); return v == want; }
++static void vg_ins(module_t *m, uint32_t off, uint32_t v) { memcpy(m->base + off, &v, 4); }
+ static int g_fov_on;
+ static void vg_fov(uint8_t *b, uint8_t *w) {
+     int32_t own; static int last; int v = num("DM_UE3_FOV", 0); if (!g_fov_on) return;
+-    memcpy(&own, w + 0x98, 4); if (own < 30 || own > 160) return;
++    memcpy(&own, w + g_vg->fov, 4); if (own < 30 || own > 160) return;
+     double d = v >= 60 && v <= 130 ? v : own; if (fabs(g_ratio - 16 / 9.0) > 0.01) d = atan(tan(d * M_PI / 360) * g_ratio * 9 / 16) * 360 / M_PI;
+     int32_t want = (int32_t)lround(d > 150 ? 150 : d); if (want == last) return;
+-    atomic_store((_Atomic int32_t *)(b + VG_WORD), want); last = want; LOG("vengeance: field of view %d (the game's own %d)", want, own);
++    atomic_store((_Atomic int32_t *)(b + (g_vg->two ? VG2_WORDS : VG_WORD)), want); last = want; LOG("vengeance: field of view %d (the game's own %d)", want, own);
+ }
+ static void vg_fov_patch(module_t *m) {
+     uint32_t a, l; int32_t z, own = 100; memcpy(&a, m->base + 0xfdbfe8, 4); memcpy(&l, m->base + 0xfdbff4, 4); memcpy(&z, m->base + VG_WORD, 4);
+@@ -52,6 +66,22 @@ static void vg_fov_patch(module_t *m) {
+     uint32_t pages = (VG_WORD >> 12) - (0xfdbfe8 >> 12); a = 0x90000009 | (pages & 3) << 29 | (pages >> 2) << 5; l = 0xbd400000 | (VG_WORD & 0xfff) / 4 << 10 | 9 << 5;   // adrp x9; ldr s0, [x9, #..]
+     memcpy(m->base + VG_WORD, &own, 4); memcpy(m->base + 0xfdbfe8, &a, 4); memcpy(m->base + 0xfdbff4, &l, 4); g_fov_on = 1;
+ }
++static void vg2_fov_patch(module_t *m) {
++    if (!vg_is(m, 0xe976c, 0xf9408109) || !vg_is(m, 0xe9778, 0xbd409120) || !vg_is(m, VG2_WORDS, 0)) { LOG("[RED] vengeance: the field of view's reader is not where expected: the row does nothing"); return; }
++    vg_ins(m, VG2_WORDS, 100); vg_ins(m, 0xe976c, vg_adrp(0xe976c, VG2_WORDS, 9)); vg_ins(m, 0xe9778, 0xbd400000 | (VG2_WORDS & 0xfff) / 4 << 10 | 9 << 5); g_fov_on = 1;
++}
++// BioShock 2's size: four places ask for docked or handheld and take 1920 x 1080 or 1280 x 720; they read the host's words instead
++static int g_size2;
++static void vg2_size_patch(module_t *m) {
++    static const struct { uint32_t low, high, sel; uint8_t h; } P[] = {{0x392970, 0x392974, 0x392978, 0}, {0x392990, 0x392994, 0x39299c, 1}, {0x85c28c, 0x85c290, 0x85c294, 0}, {0x85c2a4, 0x85c2a8, 0x85c2ac, 1}, {0x86f734, 0x86f738, 0x86f73c, 0}, {0x86f74c, 0x86f754, 0x86f758, 1}};
++    enum { N = sizeof P / sizeof *P }; int ok = vg_is(m, VG2_WORDS + 8, 0) && vg_is(m, VG2_WORDS + 12, 0) && vg_is(m, 0x7519cc, 0xd280f008) && vg_is(m, 0x7519d0, 0xf2c08708) && vg_is(m, 0x7519d8, 0xd280a008) && vg_is(m, 0x7519dc, 0xf2c05a08);
++    for (int i = 0; i < N; i++) ok &= vg_is(m, P[i].low, 0x52800008u | (P[i].h ? 720u : 1280u) << 5) && vg_is(m, P[i].high, 0x52800009u | (P[i].h ? 1080u : 1920u) << 5) && vg_is(m, P[i].sel, 0x1a881128);
++    if (!ok) { LOG("[RED] vengeance: the picture's size is not set where expected: the Resolution rows do nothing"); return; }
++    vg_ins(m, VG2_WORDS + 8, 1920); vg_ins(m, VG2_WORDS + 12, 1080); uint32_t lo = VG2_WORDS & 0xfff;
++    for (int i = 0; i < N; i++) { vg_ins(m, P[i].low, vg_adrp(P[i].low, VG2_WORDS, 8)); vg_ins(m, P[i].high, 0xb9400000 | (lo + 8 + 4u * P[i].h) / 4 << 10 | 8 << 5 | 8); vg_ins(m, P[i].sel, 0xd503201f); }
++    for (uint32_t a = 0x7519cc; a <= 0x7519d8; a += 12) { vg_ins(m, a, vg_adrp(a, VG2_WORDS, 8)); vg_ins(m, a + 4, 0xf9400000 | (lo + 8) / 8 << 10 | 8 << 5 | 8); }
++    g_size2 = 1;
++}
+ // DM_UE3_RES: the game compares the size it wants (main+0x2344e5c, w and h; it writes 1920 x 1080 docked, 1280 x 720 handheld) with the one it has before each frame, and makes its targets
+ // anew when they differ (main+0x149277c). The whole picture changes, the menus too
+ //
+@@ -63,18 +93,37 @@ __attribute__((weak)) int64_t dm_perf_gpu_ns(void) { return 0; }
+ int dm_pacing_pin(void), ue3_in_menu(void);
+ static int g_dyn = 100;
+ static double sys_num(const char *p) { FILE *f = fopen(p, "r"); double v = 0; if (f) { if (fscanf(f, "%lf", &v) != 1) v = 0; fclose(f); } return v; }
++// BioShock 2 at Max: what the 120 Hz screen can show, a part of it where generated frames fill the rest
++static int free_aim(void) { int m = num("DM_VK_FRAMEGEN", 0); return m >= 2 && m <= 4 ? 120 / m : 120; }
++extern int g_dm_load;
++// Auto frame generation (DM_VK_FRAMEGEN=5) goes by the same reading. DM_VK_FILL_FIRST=1: added frames first, the picture stays whole while the game is over about 80 fps; 0: a smaller picture first,
++// added frames only where the smallest is not enough
+ static void vg_dynres(int nth) {   // every present; decides on the last of 30
+-    static double win[30], clk, top; static int heavy, calm, wait = 10, since; win[nth] = (double)dm_perf_gpu_ns() / 1e6;
++    static double win[30], clk, top; static int heavy, calm, wait = 10, since, need = 3, up_ago = 99; win[nth] = (double)dm_perf_gpu_ns() / 1e6;
+     if (nth % 10 == 9) clk += sys_num("/sys/class/kgsl/kgsl-3d0/gpuclk") / 3;
+     if (nth != 29) return;
+-    double c = clk; clk = 0; int e = num("DM_UE3_DYNRES", 0), pin = dm_pacing_pin(), next = g_dyn;
++    double c = clk; clk = 0; int e = num("DM_UE3_DYNRES", 0), pin = dm_pacing_pin(), next = g_dyn; const int fill = num("DM_VK_FRAMEGEN", 0) == 5, first = fill && num("DM_VK_FILL_FIRST", 0); if (pin > 60 && first) pin = 60;
++    if (!top) top = sys_num("/sys/class/kgsl/kgsl-3d0/max_gpuclk");
++    for (int i = 1; i < 30; i++) { double x = win[i]; int j = i; while (j && win[j - 1] > x) { win[j] = win[j - 1]; j--; } win[j] = x; }
++    if (!fill) g_dm_load = -1; else if (win[15] > 0) { const double w = win[15] * (c > 0 && top > 0 ? c / top : 1); const int least = first || e <= 0 || e >= 50 || g_dyn <= 60; g_dm_load = w > (g_dm_load > 0 ? 0.88 : 0.94) * 1000 / 120 ? 1 + least : 0; }
+     if (e >= 50) next = e > 100 ? 100 : e;
+-    else if (e <= 0 || !pin || pin >= 999) { next = 100; heavy = calm = 0; wait = 10; }
++    else if (e <= 0 || !pin || (pin >= 999 && !g_vg->two)) { next = 100; heavy = calm = 0; wait = 10; }
+     else if (!ue3_in_menu()) {
+-        for (int i = 1; i < 30; i++) { double x = win[i]; int j = i; while (j && win[j - 1] > x) { win[j] = win[j - 1]; j--; } win[j] = x; }
+-        if (!top) top = sys_num("/sys/class/kgsl/kgsl-3d0/max_gpuclk");
+-        double work = win[15] * (c > 0 && top > 0 ? c / top : 1), room = 1000.0 / pin; int up = g_dyn < 85 ? 85 : 100; if (work <= 0) return;
++        double work = win[15] * (c > 0 && top > 0 ? c / top : 1), room = 1000.0 / (pin >= 999 ? free_aim() : pin); int up = g_dyn < 85 ? 85 : 100; if (work <= 0) return;
+         #define VG_COST(p) (6 + 7.4 * (p) * (p) / 1e4)   // ms at a percentage of 1080 lines, there: part of the work does not depend on the size
++        if (g_vg->two) {   // 5% at a time: a change costs nothing here (vg_percent). Down at once to what fits, up slowly
++            const int all = pin >= 999 || (fill && pin == 120); const double most = all ? 0.92 : 0.72, least = all ? 0.86 : 0.66;   // at Max speed counts, not heat: nearly the whole frame. So in Auto, which has added frames for what does not fit
++            int fit = 100; while (fit > 60 && work * VG_COST(fit) / VG_COST(g_dyn) > most * room) fit -= 5;
++            calm = g_dyn < 100 && work * VG_COST(g_dyn + 5) / VG_COST(g_dyn) < least * room ? calm + 1 : 0;
++            up_ago++; heavy = fit < g_dyn ? heavy + 1 : 0;
++            if (heavy) {   // one heavy half second (a load, an effect) takes 10 at most, the second all; a step up that did not last makes the next one wait twice as long
++                if (up_ago <= 6) need = need < 24 ? need * 2 : 24;
++                g_dyn = heavy < 2 && fit < g_dyn - 10 ? g_dyn - 10 : fit; calm = 0; up_ago = 99;
++            } else if (calm >= need) { g_dyn += 5; calm = 0; up_ago = 0; }
++            if (up_ago == 20) need = 3;
++            static int was = 100, said2; if (was != g_dyn && said2++ < 100) LOG("vengeance: dynamic resolution %d -> %d%% (GPU work %.1f ms of %.1f)", was, g_dyn, work, room);
++            was = g_dyn; return;
++        }
+         since++; heavy = work > 0.72 * room ? heavy + 1 : 0; calm = g_dyn < 100 && work * VG_COST(up) / VG_COST(g_dyn) < 0.66 * room ? calm + 1 : 0;
+         if (heavy >= 2 && g_dyn > 70) { next = g_dyn > 85 ? 85 : 70; if (since < 40 && wait < 80) wait *= 2; else if (since > 240) wait = 10; since = 0; }
+         else if (calm >= wait) { next = up; since = 0; }
+@@ -82,38 +131,53 @@ static void vg_dynres(int nth) {   // every present; decides on the last of 30
+     }
+     if (next != g_dyn) { g_dyn = next; heavy = calm = 0; }
+ }
+-static void vg_size(uint8_t *b) {
+-    _Atomic int32_t *w = (_Atomic int32_t *)(b + 0x2344e5c), *h = (_Atomic int32_t *)(b + 0x2344e60); int32_t nw = atomic_load(w), nh = atomic_load(h); static int32_t base, sw, sh;
+-    if (nw != sw || nh != sh) { if (nh != 1080 && nh != 720) return; base = nh; }   // the game's own, at the start or for a new mode
+-    int r = num("DM_UE3_RES", 100); if (r < 50 || r > 100) r = 100;
++// BioShock 2 has a dynamic resolution of its own that scales only the 3D picture, inside targets that stay: *(main+0x17af428), an object with + 0 the frame's budget (ms), + 4 and + 8 the
++// lowest and highest percentage, + 0x28 on, + 0x2c the percentage in force, clamped to the two each frame in steps of 16 pixels (main+0xd0350). Both limits at one number are the two rows'
++static void vg_percent(uint8_t *b) {
++    uint8_t *o = at(at(b, 0x17af428), 0); static int last; int r = num("DM_UE3_RES", 100); if (!o) return;
++    if (r < 50 || r > 100) r = 100;
+     r = r * g_dyn / 100; if (r < 50) r = 50;
++    float f = (float)r; int32_t v; memcpy(&v, &f, 4); if (r < last) { atomic_store((_Atomic int32_t *)(o + 4), v); atomic_store((_Atomic int32_t *)(o + 8), v); } else { atomic_store((_Atomic int32_t *)(o + 8), v); atomic_store((_Atomic int32_t *)(o + 4), v); }
++    if (r != last) LOG("vengeance: the 3D picture at %d%%", r);
++    last = r;
++}
++static void vg_size(uint8_t *b) {
++    uint32_t at_ = g_vg->two ? VG2_WORDS + 8 : 0x2344e5c; if (g_vg->two && !g_size2) return;
++    _Atomic int32_t *w = (_Atomic int32_t *)(b + at_), *h = (_Atomic int32_t *)(b + at_ + 4); int32_t nw = atomic_load(w), nh = atomic_load(h); static int32_t base, sw, sh;
++    if (g_vg->two) base = b[0x217a2e0] & 1 ? 1080 : 720;   // docked, as the game keeps it
++    else if (nw != sw || nh != sh) { if (nh != 1080 && nh != 720) return; base = nh; }   // the game's own, at the start or for a new mode
++    int r = g_vg->two ? 100 : num("DM_UE3_RES", 100); if (r < 50 || r > 100) r = 100;
++    if (!g_vg->two) r = r * g_dyn / 100;
++    if (r < 50) r = 50;
+     int32_t th = base * r / 100 / 4 * 4, tw = fabs(g_ratio - 16 / 9.0) < 0.01 ? th * 16 / 9 : (int32_t)lround(th * g_ratio / 16) * 16; tw &= ~1;
+     if (tw == nw && th == nh) { sw = tw; sh = th; return; }
+     atomic_store(w, tw); atomic_store(h, th); sw = tw; sh = th; LOG("vengeance: the picture is %d x %d", tw, th);
+ }
+ // Whether the game is in a menu, for the Control scheme row (front_android.c pad_publish, through hle_ue3.c ue3_in_menu): the game's bindings sit in named input contexts, and those of its
+-// menus and machines are called ...UIActive. The window's input object (view + 0x100) has the one in force at + 0x91c, an index in the table of names (main+0x2b2f7b8; the name, two bytes a
++// menus and machines are called ...UIActive (BioShock 2 also has ...UIActive_TriggerSwap). The window's input object (view + 0x100) has the one in force at + 0x91c, an index in the table of names (main+0x2b2f7b8; the name, two bytes a
+ // letter, from + 0x18). Every present
+ void ue3_menu_set(int m);
+ static void vg_menu(uint8_t *b, uint8_t *view) {
+-    static int32_t last = -1; int32_t i; uint8_t *in = at(view, 0x100), *names = at(b, 0x2b2f7b8), *n; if (!in || !names) return;
+-    memcpy(&i, in + 0x91c, 4); if (i == last || i < 0 || i > 1 << 20 || !(n = at(names, (uint32_t)i * 8))) return;
++    static int32_t last = -1; int32_t i; uint8_t *in = at(view, g_vg->in), *names = at(b, g_vg->names), *n; if (g_vg->two) names = at(names, 0); if (!in || !names) return;
++    memcpy(&i, in + g_vg->ctx, 4); if (i == last || i < 0 || i > 1 << 20 || !(n = at(names, (uint32_t)i * 8))) return;
+     char t[48]; int k = 0; for (; k < 47 && n[0x18 + 2 * k]; k++) t[k] = (char)n[0x18 + 2 * k];
+-    t[k] = 0; last = i; ue3_menu_set(k > 8 && !strcmp(t + k - 8, "UIActive")); static int said; if (said++ < 60) LOG("vengeance: input for %s", t);
++    t[k] = 0; last = i; ue3_menu_set(strstr(t, "UIActive") || !strcmp(t, "EmptyInput"));   // EmptyInput binds nothing: the loading screen that waits for a button
++    static int said; if (said++ < 60) LOG("vengeance: input for %s", t);
+ }
+ void vg_frame(int nth) {   // the presenting thread, every present
+     uint8_t *b = vg_base(); if (!b) return;
+-    uint8_t *view = at(at(at(at(b, 0x2b9c710), 0x78), 0x68), 0); if (!view) return;   // not made yet
+-    vg_menu(b, view); vg_dynres(nth); if (nth % 30) return;
+-    uint8_t *o = at(view, 0x110), *w = at(view, 0x108); vg_size(b); if (o) vg_switches(o); if (w) vg_fov(b, w);
++    uint8_t *e = at(b, g_vg->engine), *view = at(at(at(g_vg->two ? at(e, 0) : e, 0x78), 0x68), 0); if (!view) return;   // not made yet
++    vg_menu(b, view); vg_dynres(nth); if (g_vg->two) vg_percent(b); if (nth % 30) return;
++    uint8_t *o = at(view, g_vg->cfg), *w = at(view, g_vg->win); vg_size(b); if (o) vg_switches(o, w); if (w) vg_fov(b, w);
+ }
+ // Before the code is sealed: the window's textures are 1920 x 1080 whatever the size (main+0x14bc700), a wider picture needs wider ones. DM_PRESENT_ASPECT gets the exact ratio
+ void vg_aspect_patch(module_t *m) {
+-    if (strcmp(m->name, "main") || strcmp(m->build_id, VG_BUILD)) return;
+-    if (num("DM_UE3_FOV", 0)) vg_fov_patch(m);
++    const struct vg *g = vg_of(m); if (!g) return;
++    if (num("DM_UE3_FOV", 0)) { if (g->two) vg2_fov_patch(m); else vg_fov_patch(m); }
++    if (g->two && getenv("DM_UE3_RES")) vg2_size_patch(m);
+     const char *e = getenv("DM_UE3_ASPECT"); double a, c; if (!e || sscanf(e, "%lf:%lf", &a, &c) != 2 || !(c > 0)) return;
+     double r = a / c; r = r < 1.3 ? 1.3 : r > 2.4 ? 2.4 : r; if (fabs(r - 16 / 9.0) < 0.01) return;
+-    uint32_t v, w = (uint32_t)lround(1080 * r / 16) * 16; memcpy(&v, m->base + 0x14bc700, 4); if (v != (0x52800001u | 1920 << 5)) { LOG("[RED] vengeance: the window's width is not where expected: the picture stays 16:9"); return; }
+-    if (w > 1920) { v = 0x52800001u | w << 5; memcpy(m->base + 0x14bc700, &v, 4); }
++    uint32_t at_ = g->two ? 0x8b33d8 : 0x14bc700, v, w = (uint32_t)lround(1080 * r / 16) * 16; memcpy(&v, m->base + at_, 4); if (v != (0x52800001u | 1920 << 5)) { LOG("[RED] vengeance: the window's width is not where expected: the picture stays 16:9"); return; }
++    if (w > 1920) { v = 0x52800001u | w << 5; memcpy(m->base + at_, &v, 4); }
+     g_ratio = r; char p[48]; snprintf(p, sizeof p, "%d:1000", (int)lround(r * 1000)); setenv("DM_PRESENT_ASPECT", p, 1); LOG("vengeance: the picture is %s", e);
+ }
+diff --git a/nxnative/dm/settings.tsv b/nxnative/dm/settings.tsv
+index 5eec6c4..9685069 100644
+--- a/nxnative/dm/settings.tsv
++++ b/nxnative/dm/settings.tsv
+@@ -95,7 +95,7 @@ DM_MEMSTAT_DUMP	int		debug,ios	?	memstat.m
+ DM_MEM_CAP_GB	str		debug	?	hle_nvn.c	
+ DM_MENU_BUTTON	bool	1	porter	start	front_android.c	0 = no menu button on the on-screen gamepad (porter --no-menu-button)
+ DM_MENU_CREDIT	str		profile	start	overlay_brick_menu.h	a small line at the bottom of the brick style's pause menu
+-DM_MENU_STYLE	str		profile	start	overlay_layout.h	brick = the pause menu, the frame rate counter and the menu button as round bars with a blue rim, golden choices and smooth letters (overlay_brick.h)
++DM_MENU_STYLE	str		profile	start	overlay_layout.h	brick = the pause menu, the frame rate counter and the menu button as round bars with a blue rim, golden choices and smooth letters (overlay_brick.h); columbia, rapture and rapture2 = the looks of BioShock Infinite, BioShock and BioShock 2 (overlay_columbia.h, overlay_rapture.h)
+ DM_METAL_HUD	str		debug,ios	?	front_mac.m front_ios.m main.m	Apple's HUD over the game: frame rate, frame and GPU time, memory
+ DM_MOTION	bool		debug	start	front_android.c	the device's gyroscope no longer moves player 1's six-axis sensor (`dm_motion_set`, `host/hle_hid.c`; aiming by motion, as Tears of the Kingdom's bow): accelerometer-only shaking still generates the fixed side-to-side motion. On by default when the device has a gyroscope; automatic shaking still ove
+ DM_MOTION_LOG	bool		debug	start	front_android.c	logs the mapped motion once a second (`front end: motion (rotation …) acc … G, gyro … rev/s`): lying flat face up reads acc ≈ (0, 0, −1); lying flat, raising the top edge reads gyro x positive and turning left gyro z positive. Each change of the display's rotation logs `front end: display rotation …
+@@ -334,7 +334,7 @@ DM_VK_FDZ	bool	1	profile	live	gfx_vk_exec.c	no fragment-depth variants: draws th
+ DM_VK_FEEDBACK_COPY	bool		profile	start	gfx_vk_exec.c	a draw that samples an attachment of its own pass (a feedback loop Vulkan leaves undefined) samples a copy made before it (1) or the attachment in place (0); unset: the feedback_copy quirk row decides (on for PowerVR)
+ DM_VK_FLIPY	bool		debug	live	gfx_vk_exec.c	the old clip-space y convention (pictures flip)
+ DM_VK_FMT_4444	bool	1	profile	start	gfx_vk_tex.c	1 = NVN RGBA4 textures (format 0x39) get VK_FORMAT_A4B4G4R4_UNORM_PACK16 where the device samples it, not the 16-bit table value (64033, not a format); Star Ocean First Departure R's and Ys VIII's UI text
+-DM_VK_FRAMEGEN	int	0	profile	live	gfx_vk_framegen.inc	frame generation: 2, 3 or 4 frames shown for each of the game's, the added ones made by movement search and blending; the game is held at 120 / that many fps. Set (0 = off), the menu shows its rows
++DM_VK_FRAMEGEN	int	0	profile	live	gfx_vk_framegen.inc	frame generation: 2, 3 or 4 frames shown for each of the game's, the added ones made by movement search and blending; the game is held at 120 / that many fps; 5: the game runs up to 120 and frames are added only for the vsyncs it misses. Set (0 = off), the menu shows its rows
+ DM_VK_FRAMEGEN_DUMP	int		debug	live	gfx_vk_framegen.inc	N: the N-th frame pair from now and the frames made between it are written to DM_ROOT/framegen_0..4.ppm
+ DM_VK_FRAMEGEN_ENGINE	int	0	profile	live	gfx_vk_lsfg.inc	1: the added frames are made by the player's own Lossless Scaling (Lossless.dll in the files folder's lossless/); 0: the port's own generator. The profile's row also makes libnx2a_dxbc.so and the menu's Generator row
+ DM_VK_FRAMEGEN_FREE	bool	0	profile	live	gfx_vk_framegen.inc	1: with frame generation the game runs at its own frame limit (DM_FPS_PIN, 999 = none) instead of 120 / the multiple, so more frames than a 120 Hz display shows can be made (the menu's Uncapped generation row)
+diff --git a/nxnative/dm/third_party/josefinsans/OFL.txt b/nxnative/dm/third_party/josefinsans/OFL.txt
+new file mode 100644
+index 0000000..42cc5ef
+--- /dev/null
++++ b/nxnative/dm/third_party/josefinsans/OFL.txt
+@@ -0,0 +1,90 @@
++Copyright 2010 The Josefin Sans Project Authors (https://github.com/ThomasJockin/JosefinSansFont-master), with Reserved Font Name "Josefin Sans"
++
++This Font Software is licensed under the SIL Open Font License, Version 1.1, below.
++
++-----------------------------------------------------------
++SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
++-----------------------------------------------------------
++
++PREAMBLE
++The goals of the Open Font License (OFL) are to stimulate worldwide
++development of collaborative font projects, to support the font creation
++efforts of academic and linguistic communities, and to provide a free and
++open framework in which fonts may be shared and improved in partnership
++with others.
++
++The OFL allows the licensed fonts to be used, studied, modified and
++redistributed freely as long as they are not sold by themselves. The
++fonts, including any derivative works, can be bundled, embedded, 
++redistributed and/or sold with any software provided that any reserved
++names are not used by derivative works. The fonts and derivatives,
++however, cannot be released under any other type of license. The
++requirement for fonts to remain under this license does not apply
++to any document created using the fonts or their derivatives.
++
++DEFINITIONS
++"Font Software" refers to the set of files released by the Copyright
++Holder(s) under this license and clearly marked as such. This may
++include source files, build scripts and documentation.
++
++"Reserved Font Name" refers to any names specified as such after the
++copyright statement(s).
++
++"Original Version" refers to the collection of Font Software components as
++distributed by the Copyright Holder(s).
++
++"Modified Version" refers to any derivative made by adding to, deleting,
++or substituting -- in part or in whole -- any of the components of the
++Original Version, by changing formats or by porting the Font Software to a
++new environment.
++
++"Author" refers to any designer, engineer, programmer, technical
++writer or other person who contributed to the Font Software.
++
++PERMISSION & CONDITIONS
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of the Font Software, to use, study, copy, merge, embed, modify,
++redistribute, and sell modified and unmodified copies of the Font
++Software, subject to the following conditions:
++
++1) Neither the Font Software nor any of its individual components,
++in Original or Modified Versions, may be sold by itself.
++
++2) Original or Modified Versions of the Font Software may be bundled,
++redistributed and/or sold with any software, provided that each copy
++contains the above copyright notice and this license. These can be
++included either as stand-alone text files, human-readable headers or
++in the appropriate machine-readable metadata fields within text or
++binary files as long as those fields can be easily viewed by the user.
++
++3) No Modified Version of the Font Software may use the Reserved Font
++Name(s) unless explicit written permission is granted by the corresponding
++Copyright Holder. This restriction only applies to the primary font name as
++presented to the users.
++
++4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
++Software shall not be used to promote, endorse or advertise any
++Modified Version, except to acknowledge the contribution(s) of the
++Copyright Holder(s) and the Author(s) or with their explicit written
++permission.
++
++5) The Font Software, modified or unmodified, in part or in whole,
++must be distributed entirely under this license, and must not be
++distributed under any other license. The requirement for fonts to
++remain under this license does not apply to any document created
++using the Font Software.
++
++TERMINATION
++This license becomes null and void if any of the above conditions are
++not met.
++
++DISCLAIMER
++THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
++OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
++COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
++INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
++DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
++OTHER DEALINGS IN THE FONT SOFTWARE.
+diff --git a/nxnative/dm/third_party/josefinsans/README.md b/nxnative/dm/third_party/josefinsans/README.md
+new file mode 100644
+index 0000000..bce4c99
+--- /dev/null
++++ b/nxnative/dm/third_party/josefinsans/README.md
+@@ -0,0 +1,5 @@
++# Josefin Sans
++
++The letters of the Android overlay's second Rapture look (`DM_MENU_STYLE=rapture2`): Josefin Sans at weight 600, Copyright 2010 The Josefin Sans Project Authors (https://github.com/ThomasJockin/JosefinSansFont-master), with Reserved Font Name "Josefin Sans", under the SIL Open Font License 1.1 (`OFL.txt`). Every APK carries the license, in `assets/font/`.
++
++`dm/android/ui_font_josefin.h` holds the Latin-1 letters and a few signs only, made by `nxnative/dm/tools/make_smooth_font.py`. A changed copy may not carry the reserved name, so the header's font has no family name.
+diff --git a/nxnative/dm/tools/make_smooth_font.py b/nxnative/dm/tools/make_smooth_font.py
+index 444d5e6..cef02f8 100644
+--- a/nxnative/dm/tools/make_smooth_font.py
++++ b/nxnative/dm/tools/make_smooth_font.py
+@@ -10,16 +10,16 @@ from fontTools.varLib import instancer
+ LETTERS = list(range(0x20, 0x7f)) + list(range(0xa0, 0x100)) + [0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2026]
+ 
+ 
+-def cut(path, axes):
++def cut(path, axes, plain=False):   # plain: without the family name (a reserved one)
+     font = TTFont(path)
+     if 'fvar' in font: font = instancer.instantiateVariableFont(font, axes)
+-    o = subset.Options(); o.layout_features = ['kern']; o.hinting = False; o.notdef_outline = True; o.name_IDs = [0, 1, 2, 13, 14]
++    o = subset.Options(); o.layout_features = ['kern']; o.hinting = False; o.notdef_outline = True; o.name_IDs = [0, 13, 14] if plain else [0, 1, 2, 13, 14]
+     s = subset.Subsetter(o); s.populate(unicodes=LETTERS); s.subset(font)
+     out = io.BytesIO(); font.save(out); return out.getvalue()
+ 
+ 
+ def main():
+-    path, out = sys.argv[1], sys.argv[3]; var, name, folder = sys.argv[4:7] if len(sys.argv) > 6 else ('UI_FONT_TTF', 'DINish', 'dinish'); b = cut(path, {k: float(v) for k, v in (a.split('=') for a in sys.argv[2].split(','))})
++    path, out = sys.argv[1], sys.argv[3]; var, name, folder = sys.argv[4:7] if len(sys.argv) > 6 else ('UI_FONT_TTF', 'DINish', 'dinish'); b = cut(path, {k: float(v) for k, v in (a.split('=') for a in sys.argv[2].split(','))}, folder == 'josefinsans')
+     rows = '\n'.join(','.join(map(str, b[i:i + 40])) + ',' for i in range(0, len(b), 40))
+     with open(out, 'w', encoding='utf-8', newline='\n') as f:
+         f.write(f'// Made by dm/tools/make_smooth_font.py from {name} (dm/third_party/{folder}, OFL 1.1): do not edit.\n'
+diff --git a/porter/pipeline.py b/porter/pipeline.py
+index da9f783..979e16a 100644
+--- a/porter/pipeline.py
++++ b/porter/pipeline.py
+@@ -19,7 +19,7 @@ UI_FONT = DM / 'third_party/fusion-pixel-font/fusion-pixel-12px-proportional-zh_
+ 
+ def ui_font_assets():   # {name under assets/: file}: the overlay's font and its license files (Port.ui_font; porter host puts them in an APK ported before them)
+     d = UI_FONT.parent
+-    return {'font/ui.bin': UI_FONT, **{f'font/{f.relative_to(d).as_posix()}': f for f in sorted(p for p in d.rglob('*.txt'))}, 'font/dinish/OFL.txt': DM / 'third_party/dinish/OFL.txt', 'font/leaguegothic/OFL.txt': DM / 'third_party/leaguegothic/OFL.txt', 'font/kaiseidecol/OFL.txt': DM / 'third_party/kaiseidecol/OFL.txt',
++    return {'font/ui.bin': UI_FONT, **{f'font/{f.relative_to(d).as_posix()}': f for f in sorted(p for p in d.rglob('*.txt'))}, 'font/dinish/OFL.txt': DM / 'third_party/dinish/OFL.txt', 'font/leaguegothic/OFL.txt': DM / 'third_party/leaguegothic/OFL.txt', 'font/kaiseidecol/OFL.txt': DM / 'third_party/kaiseidecol/OFL.txt', 'font/josefinsans/OFL.txt': DM / 'third_party/josefinsans/OFL.txt',
+             'font/dxvk/LICENSE.txt': DM / 'third_party/dxvk-dxbc/LICENSE.txt', 'font/lsfg-vk/LICENSE.txt': DM / 'third_party/lsfg-vk/LICENSE.txt'}
+ # The letters of the button-icon font (make_ext_font.py knocks them out of the icons): a bold system font of the machine that ports, never shipped in the repository
+ LETTER_FONTS = [f'{os.environ.get("WINDIR", "C:/Windows")}/Fonts/{f}' for f in ('ARLRDBD.TTF', 'arialbd.ttf')] + [
+diff --git a/tests/test_vengeance_cache.py b/tests/test_vengeance_cache.py
+index ddbf995..5a68241 100644
+--- a/tests/test_vengeance_cache.py
++++ b/tests/test_vengeance_cache.py
+@@ -1,22 +1,25 @@
+-"""BioShock Remastered's shadercache.nx (shader_split.vengeance_cache, vengeance_shaders), on synthetic bytes: no game data."""
++"""The shadercache.nx of BioShock Remastered (version 13) and BioShock 2 Remastered (28) (shader_split.vengeance_cache, vengeance_shaders), on synthetic bytes: no game data."""
+ import struct, sys, unittest, zlib
+ from pathlib import Path
+ sys.path.insert(0, str(Path(__file__).resolve().parent))
+ import test_ue3_lz4 as u
+ ss = u.ss
+ 
+-def cache(body, step=32768):
+-    blocks = [zlib.compress(body[i:i + step]) for i in range(0, len(body), step)]
+-    return struct.pack('<II', 13, len(blocks)) + b''.join(struct.pack('<I', len(b)) + b for b in blocks)
++def cache(body, step=32768, ver=13):
++    blocks = [body[i:i + step] for i in range(0, len(body), step)]; z = [zlib.compress(b) for b in blocks]
++    return struct.pack('<II', ver, len(z)) + b''.join(struct.pack('<I', len(c)) + (struct.pack('<I', len(b)) if ver == 28 else b'') + c for b, c in zip(blocks, z))
+ 
+ class Cache(unittest.TestCase):
+     def test_records_across_blocks(self):
+         want = [u.shader(i) for i in (1, 2, 3)]
+         body = b''.join(b'name%d' % i + u.dnbc(*w) for i, w in enumerate(want))
+-        got = ss.vengeance_shaders(ss.vengeance_cache(cache(body, 700)), 'c')
+-        self.assertEqual([(c, k) for _, _, c, k in got], [(c, k) for k, c in want])
++        for ver in (13, 28):
++            got = ss.vengeance_shaders(ss.vengeance_cache(cache(body, 700, ver)), 'c')
++            self.assertEqual([(c, k) for _, _, c, k in got], [(c, k) for k, c in want])
+     def test_other_files(self): self.assertIsNone(ss.vengeance_cache(b'BMSG' + bytes(40)))
+     def test_damage(self):
+         with self.assertRaises(SystemExit): ss.vengeance_cache(cache(b'x' * 100)[:-1])
++        bad = bytearray(cache(b'x' * 100, ver=28)); bad[12] ^= 1
++        with self.assertRaises(SystemExit): ss.vengeance_cache(bytes(bad))
+ 
+ if __name__ == '__main__': unittest.main()

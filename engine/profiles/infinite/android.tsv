@@ -1,0 +1,26 @@
+# Written by porter for an experimental port: the game has not been brought up on Android
+status	experimental
+package	org.nx2a.t0100d560102c8000
+orientation	landscape
+# The game steps by the time that really passed (Unreal Engine 3): the menu offers 30, 40, 60 and Max
+env	DM_FPS_CHOICE=1
+env	DM_FPS_PIN=999
+# The occlusion results two frames late, without the wait that left the GPU idle (45 to 64 fps in the fairground; hle_ue3.c)
+env	DM_UE3_OCCL_LAG=1
+# The menu has a Sun shadows switch, on by default as the game ships it
+env	DM_SUN_SHADOWS=1
+# Less heat: the game stays off the fastest processor core (the frame times are the same without it)
+env	DM_NO_PRIME=1
+# The game's own dynamic resolution, steered to the RP6's graphics chip; the menu has a switch
+env	DM_UE3_DYNRES=1
+env	DM_UE3_GFX=255
+env	DM_UE3_RES=100
+env	DM_VK_MT_REPLAY=1
+env	DM_VK_CARRY_CLEAR=1
+env	DM_VK_FRAMEGEN=0
+env	DM_UE3_FOV=75
+env	DM_MENU_STYLE=columbia
+env	DM_UE3_ASPECT=auto
+env	DM_VK_FRAMEGEN_ENGINE=0
+# The Controls tab has a Control scheme row: Nintendo, Xbox, PlayStation (the buttons and the pictures of them)
+env	DM_PAD_SCHEME=swap

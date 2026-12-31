@@ -1,0 +1,39 @@
+# BioShock Remastered (Switch, merged update; version.ini change 27473), Vengeance engine (Unreal 2.5), SDK 21.4.4, NVN, FMOD, Bink, Flash menus.
+# Memory from the survey; the same values as BioShock Infinite 1.0.3 on this device.
+
+# ---- Identity ----
+title_id	0100AD10102B2000
+program_id	0100AD10102B2000
+
+# ---- App ----
+name	BioShock Remastered
+ipa	BioShock.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v0	?	main=0201a62eae00999730fd53af2bf2533d	sdk=148394139d9d26ca8afd5c9ba5d30601
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# every module main imports from
+modules	main sdk
+romfs_marker	bulkcontent/bulkpatch1.blk
+zip_store	.bik:.blk:.bsm:.deu_fsb:.deu_pkg:.esp_fsb:.esp_pkg:.fra_fsb:.fra_pkg:.fsb:.gsc:.ita_fsb:.ita_pkg:.jpn_fsb:.jpn_pkg:.nx:.pkg:.metallib
+
+# ---- Memory ----
+# main sets a heap of at most the pool − 64 MB: a 3328 MB heap region
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares 0 MB of system resource: IsVirtualAddressMemoryEnabled is false, as on Horizon (Big Brain Academy: Brain vs. Brain sets a heap only then)
+sys_resource	0x0
+
+# ---- Shader split ----
+shader_groups	/shadercache.nx=cache
+shader_note	BioShock Remastered shaders
+
+# ---- After the rewrite ----
+mem_used	0x4a00000
+present_interval	display

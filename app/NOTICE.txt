@@ -1,0 +1,12 @@
+This app holds no game files. It works only with a copy of the game that its user owns.
+Not made or endorsed by the owners of BioShock, Nintendo, or the makers of Lossless Scaling. Names belong to their owners.
+Source code: https://github.com/loneskiii/bioshock-infinity
+
+Parts beside those whose licences are in this folder:
+Mesa / Turnip (libvulkan_freedreno.so), the build "TurnipZ v0.5.0" by Charlie Sanz, https://github.com/AlexSanz0902/turnip-sd865-z, a modified Mesa (https://www.mesa3d.org): MIT licence, mesa-turnip.txt
+.NET runtime and libraries (in libxlate.so and libnxextract.so): MIT licence, dotnet.txt, dotnet-third-party.txt
+LibHac (in libnxextract.so), Gommon, Humanizer, Microsoft.IO.RecyclableMemoryStream (in libxlate.so): MIT licence, nuget-mit.txt
+MsgPack.Cli, Copyright 2010-2016 FUJIWARA, Yusuke (in libxlate.so): Apache License 2.0, the text in openssl.txt
+OpenSSL 3 (libssl_python.so, libcrypto_python.so): Apache License 2.0, openssl.txt
+Snapdragon Game Super Resolution 1 (in the engines): BSD 3-Clause, snapdragon-gsr.txt
+stb_truetype: public domain or MIT, https://github.com/nothings/stb
